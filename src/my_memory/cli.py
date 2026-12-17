@@ -10,6 +10,7 @@ from pathlib import Path
 
 from my_memory import __version__
 from my_memory.agents import SUPPORTED_AGENTS, setup_agents
+from my_memory.bootstrap import DEFAULT_BOOTSTRAP_DAYS, BootstrapResult, bootstrap_vault
 from my_memory.briefing import DEFAULT_BRIEFING_MAX_CHARS, build_briefing
 from my_memory.config import DEFAULT_TTL_DAYS, VALID_KINDS, VALID_TIERS, resolve_vault_dir
 from my_memory.consolidate import consolidate_vault
@@ -21,6 +22,25 @@ from my_memory.sync import sync_vault
 from my_memory.vault import create_note, init_vault, read_note
 
 
+def _print_bootstrap_summary(res: BootstrapResult) -> None:
+    prefix = "[DRY-RUN] " if res.dry_run else ""
+    agents_str = ", ".join(res.detected_agents) if res.detected_agents else "none"
+    print(f"{prefix}Bootstrap summary (detected agents: {agents_str}):")
+    print(f"  - Global profile notes (profile/):     {len(res.imported_profile)}")
+    for item in res.imported_profile:
+        print(f"      * [{item.source_agent}] {item.title} -> {item.path}")
+    print(f"  - Curated memories (long/):            {len(res.imported_long)}")
+    for item in res.imported_long:
+        print(f"      * [{item.source_agent}] {item.title} -> {item.path}")
+    print(f"  - Recent project digests (short/):     {len(res.imported_short)}")
+    for item in res.imported_short:
+        print(f"      * [{item.source_agent}] {item.title} -> {item.path}")
+    if res.skipped_existing:
+        print(f"  - Skipped already-imported items:      {res.skipped_existing}")
+    if not res.dry_run:
+        print(f"  - Consolidated index.md & FTS5 ({res.indexed_notes} total notes indexed).")
+
+
 def _cmd_init(args: argparse.Namespace, vault_dir: Path) -> int:
     result = init_vault(vault_dir, git_init=not args.no_git)
     indexed = reindex_vault(vault_dir)
@@ -30,6 +50,16 @@ def _cmd_init(args: argparse.Namespace, vault_dir: Path) -> int:
     if args.setup_agents:
         agent_results = [asdict(r) for r in setup_agents(agents=args.agents or None)]
         result["agents"] = agent_results
+
+    boot_res: BootstrapResult | None = None
+    if args.bootstrap:
+        boot_res = bootstrap_vault(
+            vault_dir,
+            days=args.days,
+            auto_commit=not args.no_git,
+        )
+        result["bootstrap"] = asdict(boot_res)
+        result["indexed_notes"] = boot_res.indexed_notes
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -43,12 +73,16 @@ def _cmd_init(args: argparse.Namespace, vault_dir: Path) -> int:
         print("Vault structure already exists (no files overwritten).")
     if result["git_initialized"]:
         print("Initialized Git repository in vault.")
-    print(f"Updated SQLite FTS5 index ({indexed} notes).")
+    print(f"Updated SQLite FTS5 index ({result['indexed_notes']} notes).")
 
     if args.setup_agents:
         print("\nAgent MCP configuration:")
         for ar in agent_results:
             print(f"  - {ar['agent']}: {ar['status']} ({ar['config_path']})")
+
+    if boot_res is not None:
+        print()
+        _print_bootstrap_summary(boot_res)
     return 0
 
 
@@ -202,6 +236,21 @@ def _cmd_handoff(args: argparse.Namespace, vault_dir: Path) -> int:
     return 0
 
 
+def _cmd_bootstrap(args: argparse.Namespace, vault_dir: Path) -> int:
+    res = bootstrap_vault(
+        vault_dir,
+        days=args.days,
+        dry_run=args.dry_run,
+        overwrite=args.overwrite,
+        auto_commit=not args.no_commit,
+    )
+    if args.json:
+        print(json.dumps(asdict(res), ensure_ascii=False, indent=2))
+        return 0
+    _print_bootstrap_summary(res)
+    return 0
+
+
 def _cmd_consolidate(args: argparse.Namespace, vault_dir: Path) -> int:
     res = consolidate_vault(
         vault_dir,
@@ -302,7 +351,35 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help=f"Explicit agents to configure ({', '.join(SUPPORTED_AGENTS)}, all)",
     )
+    p_init.add_argument(
+        "--bootstrap",
+        action="store_true",
+        help="Import global rules, curated memories, and recent sessions from installed agents",
+    )
+    p_init.add_argument(
+        "--days",
+        type=int,
+        default=DEFAULT_BOOTSTRAP_DAYS,
+        help=f"Lookback window in days when --bootstrap is used (default: {DEFAULT_BOOTSTRAP_DAYS})",
+    )
     p_init.set_defaults(func=_cmd_init)
+
+    # bootstrap
+    p_boot = sub.add_parser(
+        "bootstrap",
+        parents=[common],
+        help="Populate the vault from installed agents (rules, curated memories, and recent sessions)",
+    )
+    p_boot.add_argument(
+        "--days",
+        type=int,
+        default=DEFAULT_BOOTSTRAP_DAYS,
+        help=f"Lookback window in days for recent sessions (default: {DEFAULT_BOOTSTRAP_DAYS})",
+    )
+    p_boot.add_argument("--dry-run", action="store_true", help="Preview what would be imported without writing files")
+    p_boot.add_argument("--overwrite", action="store_true", help="Re-import and overwrite previously bootstrapped notes")
+    p_boot.add_argument("--no-commit", action="store_true", help="Skip automatic Git commit in the vault")
+    p_boot.set_defaults(func=_cmd_bootstrap)
 
     # add
     p_add = sub.add_parser("add", parents=[common], help="Save a new Markdown note to the vault")

@@ -43,8 +43,11 @@ uv pip install -e ".[dev]"
 ## Quickstart
 
 ```bash
-# 1. Create ~/my-memory/ and register the MCP server across detected agents
-my-memory init --setup-agents
+# 1. Create ~/my-memory/, register MCP across detected agents, AND bootstrap from existing sessions
+my-memory init --setup-agents --bootstrap
+
+# (Optional) Preview what bootstrap would import first without writing files:
+my-memory bootstrap --dry-run
 
 # (Optional) Force-configure all 3 supported agents (Claude Code, Codex, Antigravity):
 my-memory init --setup-agents --agents all
@@ -52,6 +55,15 @@ my-memory init --setup-agents --agents all
 # 2. (Optional) Sync your global profile block into ~/.claude/CLAUDE.md
 my-memory profile apply
 ```
+
+### Zero-Cold-Start Bootstrap (`my-memory bootstrap`)
+
+Instead of starting from an empty vault, `my-memory bootstrap` scans your installed agents (**Claude Code** and **Codex**) locally and populates your vault in seconds — **100% offline, zero LLM calls, with automatic secret redaction**:
+
+1. **Global Rules → `profile/`:** Imports `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (automatically stripping managed `my-memory` blocks to avoid self-import loops).
+2. **Curated Agent Memories → `long/` (and `profile/`):** Imports curated per-project memories from `~/.claude/projects/*/memory/*.md` and `~/.codex/memories_*.sqlite`.
+3. **Recent Sessions (default: last 14 days) → `short/`:** Extracts a clean, consolidated activity digest per active project (recent session titles, prompts, active Git branches, and touched files) with a `14d` TTL — filtering out scratch/temp directories and redacting API keys, tokens, and credentials (`sk-...`, `ghp_...`, `Bearer ...`, `*_SECRET=...`, PEM keys).
+4. **Automatic Consolidation:** Builds `index.md`, logs the import in `log.md`, indexes everything into SQLite FTS5, and commits locally. Running `my-memory bootstrap` multiple times is idempotent.
 
 ---
 
@@ -152,8 +164,11 @@ Notes edited manually in Obsidian (even without YAML frontmatter) are parsed and
 ## CLI Reference
 
 ```bash
-# Initialize vault (and optionally configure MCP clients)
-my-memory init [--setup-agents] [--agents claude,codex,antigravity|all]
+# Initialize vault, configure MCP clients, and bootstrap from recent local agent sessions
+my-memory init [--setup-agents] [--agents claude,codex,antigravity|all] [--bootstrap] [--days 14]
+
+# Run (or preview) cold-start bootstrap at any time
+my-memory bootstrap [--days 14] [--dry-run] [--overwrite]
 
 # Add a note (use --body - to pipe Markdown from stdin)
 my-memory add "FastAPI CORS Gotcha" \
