@@ -1,0 +1,150 @@
+"""MCP stdio server exposing the 6 local memory tools for Claude Code, Antigravity, and Codex."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+try:
+    from mcp.server.mcpserver import MCPServer as _MCPServer
+except ModuleNotFoundError:  # pragma: no cover - compatibility with mcp 1.x
+    from mcp.server.fastmcp import FastMCP as _MCPServer
+
+from my_memory.briefing import DEFAULT_BRIEFING_MAX_CHARS, build_briefing
+from my_memory.config import DEFAULT_TTL_DAYS, resolve_vault_dir
+from my_memory.consolidate import consolidate_vault
+from my_memory.handoff import claim_handoff, read_handoff, write_handoff
+from my_memory.index import search_notes, upsert_note
+from my_memory.vault import create_note, init_vault, read_note
+
+
+def _ensure_vault(vault_dir: Path) -> Path:
+    if not vault_dir.exists():
+        init_vault(vault_dir)
+    return vault_dir
+
+
+def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
+    """Create and configure the MCP server with all 6 my-memory tools."""
+    mcp = _MCPServer(
+        "my-memory",
+        instructions=(
+            "Portable local memory backed by Markdown + Git + SQLite FTS5. "
+            "Call memory_briefing(project) at session start, memory_search(query, project) "
+            "before assuming project context or debugging a recurring issue, and "
+            "memory_save / memory_handoff when recording decisions, gotchas, or handing off to another agent."
+        ),
+    )
+
+    def _vault() -> Path:
+        return _ensure_vault(resolve_vault_dir(vault_override))
+
+    @mcp.tool()
+    def memory_briefing(
+        project: str | None = None,
+        max_chars: int = DEFAULT_BRIEFING_MAX_CHARS,
+    ) -> str:
+        """Return a lightweight (~2.5k chars) session-start briefing: global profile/ + open handoff + project index."""
+        return build_briefing(_vault(), project=project, max_chars=max_chars)
+
+    @mcp.tool()
+    def memory_search(
+        query: str,
+        project: str | None = None,
+        include_archive: bool = False,
+        limit: int = 5,
+    ) -> str:
+        """Search notes via SQLite FTS5 (BM25) and automatically reinforce hits and TTL (+7d) on matched notes."""
+        hits = search_notes(
+            _vault(),
+            query,
+            project=project,
+            include_archive=include_archive,
+            limit=limit,
+            reinforce=True,
+        )
+        return json.dumps([asdict(h) for h in hits], ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def memory_save(
+        title: str,
+        body: str,
+        project: str | None = None,
+        tier: str = "short",
+        kind: str = "note",
+        tags: list[str] | None = None,
+        ttl_days: int = DEFAULT_TTL_DAYS,
+        pinned: bool = False,
+    ) -> str:
+        """Save a Markdown note into short/ (with TTL), long/, or profile/ and immediately index it in FTS5."""
+        vault_dir = _vault()
+        note = create_note(
+            vault_dir,
+            title=title,
+            body=body,
+            project=project,
+            tier=tier,
+            kind=kind,
+            tags=tags or [],
+            ttl_days=ttl_days,
+            pinned=pinned,
+        )
+        upsert_note(vault_dir, note)
+        return json.dumps(asdict(note), ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def memory_read(path: str) -> str:
+        """Read a full note by its vault-relative path and reinforce its hit count and TTL."""
+        vault_dir = _vault()
+        note = read_note(vault_dir, path, reinforce=True)
+        upsert_note(vault_dir, note)
+        return json.dumps(asdict(note), ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def memory_handoff(
+        project: str,
+        action: str = "read",
+        summary: str = "",
+        next_steps: str = "",
+        from_agent: str = "",
+    ) -> str:
+        """Read, write, or claim a project's handoff.md for cross-agent session continuity."""
+        vault_dir = _vault()
+        act = action.strip().lower()
+        if act == "read":
+            res = read_handoff(vault_dir, project)
+        elif act == "write":
+            res = write_handoff(
+                vault_dir,
+                project,
+                summary=summary,
+                next_steps=next_steps,
+                from_agent=from_agent or "agent",
+            )
+        elif act == "claim":
+            res = claim_handoff(
+                vault_dir,
+                project,
+                claimed_by=from_agent or "agent",
+            )
+        else:
+            raise ValueError(f"Invalid action for memory_handoff: '{action}'. Expected read, write, or claim.")
+        return json.dumps(asdict(res), ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def memory_consolidate(
+        project: str | None = None,
+        dry_run: bool = False,
+    ) -> str:
+        """Promote hot short/ notes to long/ or profile/, archive expired notes, regenerate index.md, and git commit."""
+        res = consolidate_vault(_vault(), project=project, dry_run=dry_run)
+        return json.dumps(asdict(res), ensure_ascii=False, indent=2)
+
+    return mcp
+
+
+def run_stdio_server(vault_override: str | Path | None = None) -> None:
+    """Run the MCP server over stdio transport (no background HTTP daemon)."""
+    server = build_mcp_server(vault_override=vault_override)
+    server.run(transport="stdio")

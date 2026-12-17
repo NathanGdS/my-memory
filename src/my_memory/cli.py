@@ -1,0 +1,412 @@
+"""Command-line interface for my-memory."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+from my_memory import __version__
+from my_memory.agents import SUPPORTED_AGENTS, setup_agents
+from my_memory.briefing import DEFAULT_BRIEFING_MAX_CHARS, build_briefing
+from my_memory.config import DEFAULT_TTL_DAYS, VALID_KINDS, VALID_TIERS, resolve_vault_dir
+from my_memory.consolidate import consolidate_vault
+from my_memory.handoff import claim_handoff, read_handoff, write_handoff
+from my_memory.index import reindex_vault, search_notes, upsert_note
+from my_memory.models import parse_ttl_days
+from my_memory.profile_sync import apply_profile_to_file
+from my_memory.sync import sync_vault
+from my_memory.vault import create_note, init_vault, read_note
+
+
+def _cmd_init(args: argparse.Namespace, vault_dir: Path) -> int:
+    result = init_vault(vault_dir, git_init=not args.no_git)
+    indexed = reindex_vault(vault_dir)
+    result["indexed_notes"] = indexed
+
+    agent_results = []
+    if args.setup_agents:
+        agent_results = [asdict(r) for r in setup_agents(agents=args.agents or None)]
+        result["agents"] = agent_results
+
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"Vault ready at: {result['vault_dir']}")
+    created = result["created"]
+    if created:
+        print(f"Created ({len(created)}): {', '.join(created)}")
+    else:
+        print("Vault structure already exists (no files overwritten).")
+    if result["git_initialized"]:
+        print("Initialized Git repository in vault.")
+    print(f"Updated SQLite FTS5 index ({indexed} notes).")
+
+    if args.setup_agents:
+        print("\nAgent MCP configuration:")
+        for ar in agent_results:
+            print(f"  - {ar['agent']}: {ar['status']} ({ar['config_path']})")
+    return 0
+
+
+def _cmd_add(args: argparse.Namespace, vault_dir: Path) -> int:
+    if not vault_dir.exists():
+        init_vault(vault_dir)
+
+    body = args.body
+    if body == "-":
+        body = sys.stdin.read()
+    elif body is None:
+        body = ""
+
+    tags: list[str] = []
+    if args.tags:
+        for item in args.tags:
+            tags.extend(t.strip() for t in item.split(",") if t.strip())
+
+    ttl_days = parse_ttl_days(args.ttl, default=DEFAULT_TTL_DAYS)
+    note = create_note(
+        vault_dir,
+        title=args.title,
+        body=body,
+        project=args.project,
+        tier=args.tier,
+        kind=args.kind,
+        tags=tags,
+        ttl_days=ttl_days,
+        pinned=args.pinned,
+        supersedes=args.supersedes,
+    )
+    upsert_note(vault_dir, note)
+
+    if args.json:
+        print(json.dumps(asdict(note), ensure_ascii=False, indent=2))
+        return 0
+
+    ttl_info = f"expires={note.expires_at}" if note.expires_at else "no expiration"
+    print(f"Saved note: {note.path} ({note.tier}/{note.kind}, {ttl_info})")
+    return 0
+
+
+def _cmd_search(args: argparse.Namespace, vault_dir: Path) -> int:
+    hits = search_notes(
+        vault_dir,
+        args.query,
+        project=args.project,
+        tier=args.tier,
+        include_archive=args.include_archive,
+        limit=args.limit,
+        reinforce=not args.no_reinforce,
+    )
+
+    if args.json:
+        print(json.dumps([asdict(h) for h in hits], ensure_ascii=False, indent=2))
+        return 0
+
+    if not hits:
+        print("No matching notes found.")
+        return 0
+
+    for i, hit in enumerate(hits, start=1):
+        meta = f"[{hit.tier}/{hit.kind}]"
+        if hit.project:
+            meta += f" proj={hit.project}"
+        meta += f" hits={hit.hits}"
+        if hit.expires_at:
+            meta += f" exp={hit.expires_at}"
+        print(f"{i}. {hit.title}  {meta}")
+        print(f"   path: {hit.path}")
+        if hit.snippet:
+            clean_snip = " ".join(hit.snippet.splitlines())
+            print(f"   > {clean_snip}")
+    return 0
+
+
+def _cmd_read(args: argparse.Namespace, vault_dir: Path) -> int:
+    note = read_note(vault_dir, args.path, reinforce=not args.no_reinforce)
+    if not args.no_reinforce:
+        upsert_note(vault_dir, note)
+
+    if args.json:
+        print(json.dumps(asdict(note), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.raw:
+        print(note.to_markdown(), end="")
+        return 0
+
+    meta_parts = [f"path={note.path}", f"tier={note.tier}", f"kind={note.kind}", f"hits={note.hits}"]
+    if note.project:
+        meta_parts.append(f"project={note.project}")
+    if note.expires_at:
+        meta_parts.append(f"expires_at={note.expires_at}")
+    if note.tags:
+        meta_parts.append(f"tags={','.join(note.tags)}")
+    print(" | ".join(meta_parts))
+    print("-" * 60)
+    print(note.body)
+    return 0
+
+
+def _cmd_briefing(args: argparse.Namespace, vault_dir: Path) -> int:
+    text = build_briefing(vault_dir, project=args.project, max_chars=args.max_chars)
+    if args.json:
+        print(json.dumps({"project": args.project, "briefing": text}, ensure_ascii=False, indent=2))
+        return 0
+    print(text, end="")
+    return 0
+
+
+def _cmd_handoff(args: argparse.Namespace, vault_dir: Path) -> int:
+    if not vault_dir.exists():
+        init_vault(vault_dir)
+
+    action = args.action.strip().lower()
+    if action == "read":
+        res = read_handoff(vault_dir, args.project)
+    elif action == "write":
+        res = write_handoff(
+            vault_dir,
+            args.project,
+            summary=args.summary,
+            next_steps=args.next_steps,
+            from_agent=args.from_agent or "agent",
+        )
+    elif action == "claim":
+        res = claim_handoff(
+            vault_dir,
+            args.project,
+            claimed_by=args.from_agent or "agent",
+        )
+    else:
+        raise ValueError(f"Invalid action: {action}")
+
+    if args.json:
+        print(json.dumps(asdict(res), ensure_ascii=False, indent=2))
+        return 0
+
+    if not res.exists:
+        print(f"No handoff found for project '{res.project}'.")
+        return 0
+
+    print(f"Handoff [{res.project}] status={res.status} from={res.from_agent} updated={res.updated_at}")
+    if res.claimed_by:
+        print(f"Claimed by: {res.claimed_by}")
+    if res.summary:
+        print(f"\nSummary:\n{res.summary}")
+    if res.next_steps:
+        print(f"\nNext Steps:\n{res.next_steps}")
+    return 0
+
+
+def _cmd_consolidate(args: argparse.Namespace, vault_dir: Path) -> int:
+    res = consolidate_vault(
+        vault_dir,
+        project=args.project,
+        dry_run=args.dry_run,
+        auto_commit=not args.no_commit,
+    )
+
+    if args.json:
+        print(json.dumps(asdict(res), ensure_ascii=False, indent=2))
+        return 0
+
+    prefix = "[DRY-RUN] " if res.dry_run else ""
+    print(f"{prefix}Consolidation complete:")
+    print(f"  - Promoted to long/:    {len(res.promoted_to_long)}")
+    for m in res.promoted_to_long:
+        print(f"      * {m.title}: {m.old_path} -> {m.new_path} ({m.reason})")
+    print(f"  - Promoted to profile/: {len(res.promoted_to_profile)}")
+    for m in res.promoted_to_profile:
+        print(f"      * {m.title}: {m.old_path} -> {m.new_path} ({m.reason})")
+    print(f"  - Archived (archive/):  {len(res.archived)}")
+    for m in res.archived:
+        print(f"      * {m.title}: {m.old_path} -> {m.new_path} ({m.reason})")
+    if not res.dry_run:
+        print(f"  - Updated index.md, {res.indexed_notes} notes indexed.")
+        if res.committed:
+            print(f"  - Git commit: {res.commit_message}")
+    return 0
+
+
+def _cmd_profile_apply(args: argparse.Namespace, vault_dir: Path) -> int:
+    target = Path(args.target) if args.target else (Path.home() / ".claude" / "CLAUDE.md")
+    res = apply_profile_to_file(vault_dir, target)
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    print(f"Applied profile ({res['action']}): {res['target']}")
+    return 0
+
+
+def _cmd_reindex(args: argparse.Namespace, vault_dir: Path) -> int:
+    count = reindex_vault(vault_dir)
+    if args.json:
+        print(json.dumps({"vault_dir": str(vault_dir), "indexed_notes": count}, ensure_ascii=False))
+        return 0
+    print(f"Reindex complete: {count} notes indexed in {vault_dir / '.index' / 'memory.sqlite'}")
+    return 0
+
+
+def _cmd_sync(args: argparse.Namespace, vault_dir: Path) -> int:
+    res = sync_vault(vault_dir, remote=args.remote, auto_commit=not args.no_commit)
+    if args.json:
+        print(json.dumps(asdict(res), ensure_ascii=False, indent=2))
+        return 0
+    print(res.message)
+    return 0
+
+
+def _cmd_mcp(args: argparse.Namespace, vault_dir: Path) -> int:
+    from my_memory.mcp_server import run_stdio_server
+
+    run_stdio_server(vault_override=args.vault)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--vault",
+        default=None,
+        help="Vault directory path (default: $MY_MEMORY_DIR or ~/my-memory)",
+    )
+    common.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit structured JSON output",
+    )
+
+    parser = argparse.ArgumentParser(
+        prog="my-memory",
+        description="Lightweight local memory for AI coding agents backed by Markdown, Git, and SQLite FTS5.",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # init
+    p_init = sub.add_parser("init", parents=[common], help="Initialize the local memory vault")
+    p_init.add_argument("--no-git", action="store_true", help="Do not initialize a Git repository inside the vault")
+    p_init.add_argument(
+        "--setup-agents",
+        action="store_true",
+        help="Register `my-memory mcp` across detected AI coding agents",
+    )
+    p_init.add_argument(
+        "--agents",
+        action="append",
+        default=[],
+        help=f"Explicit agents to configure ({', '.join(SUPPORTED_AGENTS)}, all)",
+    )
+    p_init.set_defaults(func=_cmd_init)
+
+    # add
+    p_add = sub.add_parser("add", parents=[common], help="Save a new Markdown note to the vault")
+    p_add.add_argument("title", help="Note title")
+    p_add.add_argument("--body", default="", help="Markdown body (pass '-' to read from stdin)")
+    p_add.add_argument("--project", default=None, help="Project name (ignored when tier=profile)")
+    p_add.add_argument("--tier", default="short", choices=VALID_TIERS, help="Memory tier")
+    p_add.add_argument("--kind", default="note", choices=VALID_KINDS, help="Note kind")
+    p_add.add_argument("--tags", action="append", default=[], help="Comma-separated tags")
+    p_add.add_argument("--ttl", default=f"{DEFAULT_TTL_DAYS}d", help="TTL for short-term notes (e.g. 7d, 14d)")
+    p_add.add_argument("--pinned", action="store_true", help="Pin note (immune to TTL expiration)")
+    p_add.add_argument("--supersedes", default=None, help="ID of an older note superseded by this one")
+    p_add.set_defaults(func=_cmd_add)
+
+    # search
+    p_search = sub.add_parser("search", parents=[common], help="Search notes via SQLite FTS5 (BM25)")
+    p_search.add_argument("query", help="Search query")
+    p_search.add_argument("--project", default=None, help="Filter by project (always includes global profile/)")
+    p_search.add_argument("--tier", default=None, choices=VALID_TIERS, help="Filter by memory tier")
+    p_search.add_argument("--include-archive", action="store_true", help="Include archived notes")
+    p_search.add_argument("--limit", type=int, default=5, help="Maximum results to return (default: 5)")
+    p_search.add_argument(
+        "--no-reinforce",
+        action="store_true",
+        help="Do not increment hit count or extend expires_at",
+    )
+    p_search.set_defaults(func=_cmd_search)
+
+    # read
+    p_read = sub.add_parser("read", parents=[common], help="Read a full note by its vault-relative path")
+    p_read.add_argument("path", help="Vault-relative path to the Markdown note")
+    p_read.add_argument("--no-reinforce", action="store_true", help="Do not increment hit count or extend TTL")
+    p_read.add_argument("--raw", action="store_true", help="Print raw Markdown including YAML frontmatter")
+    p_read.set_defaults(func=_cmd_read)
+
+    # briefing
+    p_brief = sub.add_parser("briefing", parents=[common], help="Generate a compact session-start briefing")
+    p_brief.add_argument("--project", default=None, help="Project name")
+    p_brief.add_argument(
+        "--max-chars",
+        type=int,
+        default=DEFAULT_BRIEFING_MAX_CHARS,
+        help=f"Maximum character budget (default: {DEFAULT_BRIEFING_MAX_CHARS})",
+    )
+    p_brief.set_defaults(func=_cmd_briefing)
+
+    # handoff
+    p_handoff = sub.add_parser("handoff", parents=[common], help="Read, write, or claim a project's handoff.md")
+    p_handoff.add_argument("project", help="Project name")
+    p_handoff.add_argument("--action", default="read", choices=("read", "write", "claim"), help="Handoff action")
+    p_handoff.add_argument("--summary", default="", help="Session summary (for action=write)")
+    p_handoff.add_argument("--next-steps", default="", help="Next steps (for action=write)")
+    p_handoff.add_argument("--from-agent", default="agent", help="Agent identifier (e.g. claude, antigravity, codex)")
+    p_handoff.set_defaults(func=_cmd_handoff)
+
+    # consolidate
+    p_cons = sub.add_parser(
+        "consolidate",
+        parents=[common],
+        help="Promote hot short/ notes, archive expired notes, and refresh index.md",
+    )
+    p_cons.add_argument("--project", default=None, help="Restrict consolidation to a single project")
+    p_cons.add_argument("--dry-run", action="store_true", help="Preview promotions and archivals without modifying files")
+    p_cons.add_argument("--no-commit", action="store_true", help="Skip automatic Git commit in the vault")
+    p_cons.set_defaults(func=_cmd_consolidate)
+
+    # profile
+    p_profile = sub.add_parser("profile", help="Manage global profile synchronization")
+    profile_sub = p_profile.add_subparsers(dest="profile_command", required=True)
+    p_prof_apply = profile_sub.add_parser(
+        "apply",
+        parents=[common],
+        help="Sync global profile/ block into an agent instruction file (default: ~/.claude/CLAUDE.md)",
+    )
+    p_prof_apply.add_argument("--target", default=None, help="Target instruction file (default: ~/.claude/CLAUDE.md)")
+    p_prof_apply.set_defaults(func=_cmd_profile_apply)
+
+    # reindex
+    p_reindex = sub.add_parser("reindex", parents=[common], help="Rebuild the SQLite FTS5 index from Markdown files")
+    p_reindex.set_defaults(func=_cmd_reindex)
+
+    # sync
+    p_sync = sub.add_parser("sync", parents=[common], help="Sync the vault via Git (pull --rebase + reindex + push)")
+    p_sync.add_argument("--remote", default="origin", help="Git remote name (default: origin)")
+    p_sync.add_argument("--no-commit", action="store_true", help="Do not auto-commit local changes before pulling")
+    p_sync.set_defaults(func=_cmd_sync)
+
+    # mcp
+    p_mcp = sub.add_parser("mcp", parents=[common], help="Start the stdio MCP server")
+    p_mcp.set_defaults(func=_cmd_mcp)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    vault_dir = resolve_vault_dir(getattr(args, "vault", None))
+    try:
+        return int(args.func(args, vault_dir))
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

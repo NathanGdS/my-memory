@@ -1,0 +1,221 @@
+# my-memory
+
+Lightweight, portable, zero-LLM local memory for AI coding agents — backed by **Markdown + Git** as the single source of truth and **SQLite FTS5 (WAL)** as a disposable, rebuildable search index.
+
+Built to share persistent memory seamlessly across **Claude Code**, **Codex**, and **Antigravity** over a single `stdio` MCP server, with zero background daemons and zero API keys required.
+
+---
+
+## Why `my-memory`?
+
+- **Markdown + Git as Source of Truth:** Every note is a plain `.md` file with YAML frontmatter inside `~/my-memory/` (or `$MY_MEMORY_DIR`). Open it in Obsidian, edit it by hand, `grep` it, or inspect full history with `git log`.
+- **Disposable SQLite FTS5 Index:** Fast BM25 full-text search (`unicode61` with diacritic removal) stored in `.index/memory.sqlite`. Delete it anytime — `my-memory reindex` rebuilds it from Markdown in under a second.
+- **Short-Term TTL + Usage Reinforcement:** Transient session notes start in `short/` with a TTL (default `7d`). Every time a note is matched in search or read, `hits` increments by `1` and its expiration window extends (`+7d`).
+- **Automatic Consolidation ("Sleep" Pass):** `my-memory consolidate` promotes frequently accessed notes (`hits >= 3`, decisions, or rules) to permanent `long/` memory (or `#profile` notes to global `profile/`), moves expired notes to `archive/` (reversible, excluded from default search), refreshes `index.md`, appends to `log.md`, and creates a Git commit.
+- **Multi-Agent Safe:** Uses SQLite `WAL` mode (`busy_timeout=5000`) and a `stdio` MCP server (`my-memory mcp`) so multiple agents running concurrently never lock each other out, plus `handoff.md` for explicit agent-to-agent baton passing.
+- **Strictly Separated Code & Data:** This repository contains only the CLI/MCP tool. Your personal vault lives in `~/my-memory/` and can be synced privately across machines with `my-memory sync`.
+
+---
+
+## Installation
+
+Requires **Python 3.11+**.
+
+```bash
+# Recommended: install globally via uv
+uv tool install git+https://github.com/NathanGdS/my-memory
+
+# Or via pipx
+pipx install git+https://github.com/NathanGdS/my-memory
+```
+
+For local development from a clone:
+
+```bash
+git clone https://github.com/NathanGdS/my-memory.git
+cd my-memory
+uv venv
+uv pip install -e ".[dev]"
+```
+
+---
+
+## Quickstart
+
+```bash
+# 1. Create ~/my-memory/ and register the MCP server across detected agents
+my-memory init --setup-agents
+
+# (Optional) Force-configure all 3 supported agents (Claude Code, Codex, Antigravity):
+my-memory init --setup-agents --agents all
+
+# 2. (Optional) Sync your global profile block into ~/.claude/CLAUDE.md
+my-memory profile apply
+```
+
+---
+
+## Vault Structure
+
+Your personal data lives in `~/my-memory/` by default (override anytime via `$MY_MEMORY_DIR` or `--vault <path>`):
+
+```text
+~/my-memory/
+├── index.md                     # Live catalog (Karpathy LLM-Wiki style)
+├── log.md                       # Append-only chronological activity log
+├── profile/                     # Layer 0: Global preferences (cross-project, never expires)
+│   ├── workflow.md
+│   ├── stack.md
+│   └── communication.md
+├── projects/
+│   └── my-app/
+│       ├── handoff.md           # Agent-to-agent session handoff (open | claimed)
+│       ├── short/               # Short-term project memory (TTL: 7–14 days, reinforced on use)
+│       │   └── 2026-12-17-fastapi-cors-bug.md
+│       ├── long/                # Consolidated long-term project memory (no expiration)
+│       │   ├── decisions/
+│       │   └── gotchas/
+│       └── archive/             # Expired short-term notes (kept in Git, hidden from default search)
+└── .index/
+    └── memory.sqlite            # Derived FTS5 + WAL index (gitignored, disposable)
+```
+
+### Note Format
+
+```markdown
+---
+id: 2026-12-17-fastapi-cors-bug
+tier: short
+kind: gotcha
+project: my-app
+tags:
+- fastapi
+- cors
+created_at: '2026-12-17'
+last_accessed: '2026-12-17'
+expires_at: '2026-12-24'
+hits: 1
+pinned: false
+supersedes: null
+---
+
+# FastAPI CORS Error on Localhost
+
+When `allow_credentials=True` is enabled, `allow_origins=["*"]` is rejected by browsers.
+List `http://localhost:5173` explicitly.
+```
+
+Notes edited manually in Obsidian (even without YAML frontmatter) are parsed and indexed gracefully.
+
+---
+
+## MCP Server (`my-memory mcp`)
+
+`my-memory init --setup-agents` writes portable, zero-hardcoded-path configurations for your coding agents:
+
+- **Claude Code (`~/.claude.json`):**
+  ```json
+  {
+    "mcpServers": {
+      "my-memory": { "command": "my-memory", "args": ["mcp"] }
+    }
+  }
+  ```
+- **Codex (`~/.codex/config.toml`):**
+  ```toml
+  [mcp_servers.my-memory]
+  command = "my-memory"
+  args = ["mcp"]
+  ```
+- **Antigravity (`~/.antigravity/mcp_config.json`):**
+  ```json
+  {
+    "mcpServers": {
+      "my-memory": { "command": "my-memory", "args": ["mcp"] }
+    }
+  }
+  ```
+
+### Exposed MCP Tools
+
+| Tool | Purpose |
+| :--- | :--- |
+| `memory_briefing(project, max_chars=2500)` | Compact session-start context: global `profile/` + open `handoff.md` + project note map. |
+| `memory_search(query, project, include_archive=False, limit=5)` | BM25 full-text search across notes; automatically increments `hits` and extends `expires_at` (`+7d`). |
+| `memory_save(title, body, project, tier, kind, tags, ttl_days, pinned)` | Write a new `.md` note (`short`, `long`, or `profile`) and index it immediately. |
+| `memory_read(path)` | Read a full note by vault-relative path and reinforce its retention (`hits += 1`, `+7d`). |
+| `memory_handoff(project, action, summary, next_steps, from_agent)` | `read`, `write`, or `claim` a project's `handoff.md` when switching agents. |
+| `memory_consolidate(project, dry_run=False)` | Promote hot notes to `long/` or `profile/`, archive expired notes, refresh `index.md`, and `git commit`. |
+
+---
+
+## CLI Reference
+
+```bash
+# Initialize vault (and optionally configure MCP clients)
+my-memory init [--setup-agents] [--agents claude,codex,antigravity|all]
+
+# Add a note (use --body - to pipe Markdown from stdin)
+my-memory add "FastAPI CORS Gotcha" \
+  --project my-app \
+  --tier short \
+  --kind gotcha \
+  --tags fastapi,cors \
+  --ttl 7d \
+  --body "Explicitly list origins when allow_credentials=True."
+
+# Full-text BM25 search (reinforces matched notes unless --no-reinforce is passed)
+my-memory search "allow_credentials" --project my-app
+
+# Read a note by vault-relative path
+my-memory read projects/my-app/short/2026-12-17-fastapi-cors-gotcha.md
+
+# Print compact session-start briefing
+my-memory briefing --project my-app
+
+# Write or claim an agent handoff
+my-memory handoff my-app --action write --from-agent claude \
+  --summary "Auth endpoints implemented" \
+  --next-steps "Add integration tests for token refresh"
+my-memory handoff my-app --action claim --from-agent codex
+
+# Consolidate short-term memory (use --dry-run to preview)
+my-memory consolidate [--project my-app] [--dry-run]
+
+# Sync global profile/ preferences into an agent instruction file
+my-memory profile apply [--target ~/.claude/CLAUDE.md]
+
+# Rebuild the SQLite FTS5 index from Markdown
+my-memory reindex
+
+# Sync your vault across computers via a private Git remote
+my-memory sync
+```
+
+Every command supports `--vault <path>` and `--json` for scripting.
+
+---
+
+## Cross-Machine Sync
+
+To keep your personal memory synchronized across multiple computers (e.g., desktop and laptop), point `~/my-memory/` at your own **private** Git repository:
+
+```bash
+git -C ~/my-memory remote add origin git@github.com:<you>/my-private-vault.git
+my-memory sync   # auto-commits local edits -> git pull --rebase -> reindex FTS5 -> git push
+```
+
+---
+
+## Running Tests
+
+```bash
+uv run pytest -v
+```
+
+---
+
+## Inspiration
+
+- [Andrej Karpathy — `llm-wiki.md`](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) (*Compile, not retrieve*) and [LLM Wiki v2](https://gist.github.com/rohitg00/2067ab416f7bbe447c1977edaaa681e2) (memory tiers, decay, supersession).
+- [Fabio Akita — `akitaonrails/ai-memory`](https://github.com/akitaonrails/ai-memory).
