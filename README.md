@@ -58,11 +58,11 @@ my-memory profile apply
 
 ### Zero-Cold-Start Bootstrap (`my-memory bootstrap`)
 
-Instead of starting from an empty vault, `my-memory bootstrap` scans your installed agents (**Claude Code** and **Codex**) locally and populates your vault in seconds — **100% offline, zero LLM calls, with automatic secret redaction**:
+Instead of starting from an empty vault, `my-memory bootstrap` scans your installed agents (**Claude Code**, **Codex**, and **Antigravity**) locally and populates your vault in seconds — **100% offline, zero LLM calls, with automatic secret redaction**:
 
 1. **Global Rules → `profile/`:** Imports `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (automatically stripping managed `my-memory` blocks to avoid self-import loops).
-2. **Curated Agent Memories → `long/` (and `profile/`):** Imports curated per-project memories from `~/.claude/projects/*/memory/*.md` and `~/.codex/memories_*.sqlite`.
-3. **Recent Sessions (default: last 14 days) → `short/`:** Extracts a clean, consolidated activity digest per active project (recent session titles, prompts, active Git branches, and touched files) with a `14d` TTL — filtering out scratch/temp directories and redacting API keys, tokens, and credentials (`sk-...`, `ghp_...`, `Bearer ...`, `*_SECRET=...`, PEM keys).
+2. **Curated Agent Memories → `long/` (and `profile/`):** Imports curated per-project memories from `~/.claude/projects/*/memory/*.md`, `~/.codex/memories_*.sqlite`, and Antigravity Knowledge Items (`~/.gemini/antigravity/knowledge/`).
+3. **Recent Sessions (default: last 14 days) → `short/`:** Extracts a clean, consolidated activity digest per active project across Claude Code, Codex, and Antigravity (`conversation_summaries.db` + `brain/` transcripts) with a `14d` TTL — merging git worktrees into their parent project, filtering out scratch/subagent noise, and redacting API keys, tokens, and credentials (`sk-...`, `ghp_...`, `Bearer ...`, `*_SECRET=...`, PEM keys).
 4. **Automatic Consolidation:** Builds `index.md`, logs the import in `log.md`, indexes everything into SQLite FTS5, and commits locally. Running `my-memory bootstrap` multiple times is idempotent.
 
 ---
@@ -139,7 +139,7 @@ Notes edited manually in Obsidian (even without YAML frontmatter) are parsed and
   command = "my-memory"
   args = ["mcp"]
   ```
-- **Antigravity (`~/.antigravity/mcp_config.json`):**
+- **Antigravity (`~/.gemini/antigravity/mcp_config.json`):**
   ```json
   {
     "mcpServers": {

@@ -9,6 +9,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 import yaml
 
@@ -38,6 +39,12 @@ _NOISE_PATH_SUBSTRINGS = (
     "appdata-local-temp",
     "appdata/local/temp",
     "appdata\\local\\temp",
+    "/.gemini/",
+    "\\.gemini\\",
+    "/.agents/skills",
+    "\\.agents\\skills",
+    "/.claude/skills",
+    "\\.claude\\skills",
     "pytest-of-",
     "/tmp/",
     "\\temp\\",
@@ -440,6 +447,257 @@ def _discover_codex_sessions(
     return sessions, curated
 
 
+def _uri_to_fs_path(uri: str) -> str:
+    uri = uri.strip()
+    if not uri:
+        return ""
+    if not uri.startswith("file://"):
+        return uri
+    parsed = urlparse(uri)
+    raw_path = unquote(parsed.path or "")
+    # Windows file:///D:/foo -> /D:/foo -> D:/foo
+    if len(raw_path) >= 3 and raw_path[0] == "/" and raw_path[2] == ":":
+        raw_path = raw_path[1:]
+    return raw_path
+
+
+def _parse_iso_utc(raw_ts: Any) -> dt.datetime | None:
+    if raw_ts is None:
+        return None
+    if isinstance(raw_ts, (int, float)):
+        val = float(raw_ts)
+        if val > 1e12:
+            val /= 1000.0
+        return dt.datetime.fromtimestamp(val, tz=dt.timezone.utc)
+    s = str(raw_ts).strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(s)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.astimezone(dt.timezone.utc)
+    except ValueError:
+        return None
+
+
+def _enrich_from_antigravity_transcript(
+    transcript_path: Path,
+    *,
+    workspace_path: str,
+) -> tuple[list[str], list[str], str]:
+    """Extract (prompts, files_touched, inferred_workspace) from an Antigravity transcript.jsonl."""
+    prompts: list[str] = []
+    files_touched: list[str] = []
+    ws_norm = workspace_path.replace("\\", "/").rstrip("/") + "/" if workspace_path else ""
+    candidate_dirs: list[str] = []
+
+    if not transcript_path.is_file():
+        return prompts, files_touched, workspace_path
+
+    try:
+        with transcript_path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh):
+                if idx > 500:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+
+                ev_type = str(obj.get("type") or "")
+                if ev_type == "USER_INPUT":
+                    txt = clean_prompt_text(str(obj.get("content") or ""))
+                    if txt and txt not in prompts and len(prompts) < MAX_PROMPTS_PER_SESSION:
+                        prompts.append(txt)
+                elif isinstance(obj.get("tool_calls"), list):
+                    for tc in obj["tool_calls"]:
+                        if not isinstance(tc, dict):
+                            continue
+                        args = tc.get("args") or tc.get("arguments")
+                        if not isinstance(args, dict):
+                            continue
+                        raw_fp = args.get("Path") or args.get("AbsolutePath") or args.get("TargetFile")
+                        if not isinstance(raw_fp, str) or not raw_fp.strip():
+                            continue
+                        fp_norm = raw_fp.replace("\\", "/")
+                        low_fp = fp_norm.lower()
+                        if "/.gemini/antigravity/" in low_fp or "/.antigravity/" in low_fp:
+                            continue
+                        if ws_norm and low_fp.startswith(ws_norm.lower()):
+                            rel_fp = fp_norm[len(ws_norm) :]
+                            if rel_fp not in files_touched and len(files_touched) < 8:
+                                files_touched.append(rel_fp)
+                        else:
+                            candidate_dirs.append(str(Path(fp_norm).parent))
+                            if len(files_touched) < 8:
+                                leaf_name = Path(fp_norm).name
+                                if leaf_name and leaf_name not in files_touched:
+                                    files_touched.append(leaf_name)
+    except OSError:
+        pass
+
+    inferred_ws = workspace_path
+    if not inferred_ws and candidate_dirs:
+        inferred_ws = candidate_dirs[0]
+
+    return prompts, files_touched, inferred_ws
+
+
+def _discover_antigravity(
+    ag_dirs: list[Path],
+    *,
+    cutoff: dt.datetime,
+    home: Path,
+) -> tuple[list[SessionDigest], list[tuple[str, str, str]]]:
+    """Extract recent Antigravity sessions (from conversation_summaries.db + brain/) and Knowledge Items."""
+    sessions: list[SessionDigest] = []
+    curated: list[tuple[str, str, str]] = []  # (note_id, title, body)
+    seen_conv_ids: set[str] = set()
+
+    for ag_dir in ag_dirs:
+        if not ag_dir.is_dir():
+            continue
+
+        brain_dir = ag_dir / "brain"
+
+        # 1. Read conversation_summaries.db if present
+        sum_db = ag_dir / "conversation_summaries.db"
+        if sum_db.is_file():
+            try:
+                conn = sqlite3.connect(f"file:{sum_db}?mode=ro", uri=True, timeout=2.0)
+                conn.row_factory = sqlite3.Row
+                try:
+                    rows = conn.execute(
+                        """
+                        SELECT conversation_id, title, preview, last_modified_time,
+                               workspace_uris, parent_conversation_id, nesting_depth
+                        FROM conversation_summaries
+                        WHERE COALESCE(nesting_depth, 0) = 0
+                          AND (parent_conversation_id IS NULL OR parent_conversation_id = '')
+                        ORDER BY last_modified_time DESC
+                        LIMIT 80
+                        """
+                    ).fetchall()
+                    for r in rows:
+                        cid = str(r["conversation_id"] or "").strip()
+                        if not cid or cid in seen_conv_ids:
+                            continue
+                        mod_dt = _parse_iso_utc(r["last_modified_time"])
+                        if mod_dt is None or mod_dt < cutoff:
+                            continue
+
+                        ws_path = ""
+                        raw_uris = str(r["workspace_uris"] or "").strip()
+                        if raw_uris:
+                            try:
+                                uris = json.loads(raw_uris)
+                                if isinstance(uris, list) and uris:
+                                    ws_path = _uri_to_fs_path(str(uris[0]))
+                            except json.JSONDecodeError:
+                                ws_path = _uri_to_fs_path(raw_uris)
+
+                        t_path = brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
+                        t_prompts, files_touched, ws_path = _enrich_from_antigravity_transcript(
+                            t_path, workspace_path=ws_path
+                        )
+
+                        proj = _project_slug_from_cwd(ws_path, home=home)
+                        if not proj:
+                            continue
+
+                        raw_title = clean_prompt_text(str(r["title"] or ""), max_chars=110)
+                        preview = clean_prompt_text(str(r["preview"] or ""), max_chars=220)
+                        prompts = list(t_prompts)
+                        if preview and preview not in prompts and len(prompts) < MAX_PROMPTS_PER_SESSION:
+                            prompts.insert(0, preview)
+
+                        if not raw_title and not prompts and not files_touched:
+                            continue
+
+                        title = raw_title or (prompts[0][:90] if prompts else f"Antigravity session {cid[:8]}")
+                        seen_conv_ids.add(cid)
+                        sessions.append(
+                            SessionDigest(
+                                agent="antigravity",
+                                project=proj,
+                                updated_at=mod_dt,
+                                title=title,
+                                prompts=prompts[:MAX_PROMPTS_PER_SESSION],
+                                files_touched=files_touched[:8],
+                            )
+                        )
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                pass
+
+        # 2. Fallback / supplement: scan recent brain/<cid>/.system_generated/logs/transcript.jsonl directly
+        if brain_dir.is_dir():
+            conv_dirs = sorted(
+                [d for d in brain_dir.iterdir() if d.is_dir()],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for cdir in conv_dirs[:30]:
+                cid = cdir.name
+                if cid in seen_conv_ids:
+                    continue
+                t_path = cdir / ".system_generated" / "logs" / "transcript.jsonl"
+                target_stat = t_path if t_path.is_file() else cdir
+                try:
+                    mtime = dt.datetime.fromtimestamp(target_stat.stat().st_mtime, tz=dt.timezone.utc)
+                except OSError:
+                    continue
+                if mtime < cutoff:
+                    continue
+
+                prompts, files_touched, ws_path = _enrich_from_antigravity_transcript(t_path, workspace_path="")
+                proj = _project_slug_from_cwd(ws_path, home=home)
+                if not proj or (not prompts and not files_touched):
+                    continue
+
+                title = prompts[0][:90] if prompts else f"Antigravity session {cid[:8]}"
+                seen_conv_ids.add(cid)
+                sessions.append(
+                    SessionDigest(
+                        agent="antigravity",
+                        project=proj,
+                        updated_at=mtime,
+                        title=title,
+                        prompts=prompts[:MAX_PROMPTS_PER_SESSION],
+                        files_touched=files_touched[:8],
+                    )
+                )
+
+        # 3. Curated Antigravity Knowledge Items (knowledge/<slug>/artifacts/*.md)
+        kn_dir = ag_dir / "knowledge"
+        if kn_dir.is_dir():
+            for item_dir in sorted(kn_dir.iterdir()):
+                if not item_dir.is_dir():
+                    continue
+                md_files = sorted(item_dir.rglob("*.md"))
+                for mf in md_files[:5]:
+                    raw_md = mf.read_text(encoding="utf-8", errors="replace")
+                    _, body = _strip_frontmatter(raw_md)
+                    body = sanitize_secrets(body)
+                    if len(body) < 20:
+                        continue
+                    slug = slugify(f"{item_dir.name}-{mf.stem}", max_len=52)
+                    nid = f"agy-ki-{slug}"
+                    title = f"{item_dir.name.replace('-', ' ').title()} — {mf.stem.replace('_', ' ').title()}"
+                    curated.append((nid, title, body))
+
+    return sessions, curated
+
+
 def _write_imported_note(
     vault_dir: Path,
     *,
@@ -505,7 +763,11 @@ def bootstrap_vault(
 
     claude_dir = home / ".claude"
     codex_dir = home / ".codex"
-    antigravity_dir = home / ".antigravity"
+    antigravity_dirs = [
+        home / ".gemini" / "antigravity",
+        home / ".antigravity",
+        home / ".config" / "antigravity",
+    ]
 
     # --- 1. CLAUDE CODE ---
     if claude_dir.is_dir() or (home / ".claude.json").is_file():
@@ -674,8 +936,31 @@ def bootstrap_vault(
             result.imported_long.append(ImportedItem("codex", "long", "_general", title, rel))
 
     # --- 3. ANTIGRAVITY ---
-    if antigravity_dir.is_dir() or (home / ".config" / "antigravity").is_dir():
+    if any(d.is_dir() for d in antigravity_dirs):
         result.detected_agents.append("antigravity")
+        ag_sessions, ag_curated = _discover_antigravity(antigravity_dirs, cutoff=cutoff, home=home)
+        all_sessions.extend(ag_sessions)
+
+        for nid, title, body in ag_curated:
+            if nid in existing_ids:
+                result.skipped_existing += 1
+                continue
+            rel = f"projects/_general/long/{nid}.md"
+            if not dry_run:
+                _write_imported_note(
+                    vault_resolved,
+                    note_id=nid,
+                    rel_posix=rel,
+                    title=title,
+                    body=body,
+                    tier="long",
+                    kind="note",
+                    project="_general",
+                    tags=["antigravity", "bootstrap", "knowledge"],
+                    today_str=today_str,
+                )
+            existing_ids.add(nid)
+            result.imported_long.append(ImportedItem("antigravity", "long", "_general", title, rel))
 
     # --- 4. GROUP RECENT SESSIONS BY PROJECT -> SHORT-TERM DIGESTS ---
     by_project: dict[str, list[SessionDigest]] = {}

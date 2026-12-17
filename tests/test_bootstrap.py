@@ -214,19 +214,101 @@ def test_bootstrap_claude_and_codex_end_to_end_and_idempotency(tmp_path: Path) -
         )
     conn2.close()
 
+    # --- 2b. Mock Antigravity environment (~/.gemini/antigravity) ---
+    ag_dir = fake_home / ".gemini" / "antigravity"
+    ag_brain = ag_dir / "brain" / "conv-agy-1" / ".system_generated" / "logs"
+    ag_brain.mkdir(parents=True)
+    (ag_brain / "transcript.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "USER_INPUT",
+                        "content": "<USER_REQUEST>Build UI theme switcher with API_KEY=secret12345678</USER_REQUEST>",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "tool_calls": [
+                            {
+                                "name": "write_file",
+                                "args": {"Path": "D:\\Projetos\\my-saas\\src\\theme.ts"},
+                            }
+                        ],
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    ag_db = ag_dir / "conversation_summaries.db"
+    conn3 = sqlite3.connect(str(ag_db))
+    with conn3:
+        conn3.execute(
+            """
+            CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT,
+                preview TEXT,
+                last_modified_time TEXT,
+                workspace_uris TEXT,
+                parent_conversation_id TEXT,
+                nesting_depth INTEGER
+            )
+            """
+        )
+        conn3.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                "conv-agy-1",
+                "Antigravity Theme Switcher",
+                "Implement dark/light theme toggle",
+                (now - dt.timedelta(hours=6)).isoformat(),
+                json.dumps(["file:///D:/Projetos/my-saas"]),
+                "",
+                0,
+            ),
+        )
+        # Subagent conversation (nesting_depth=1 -> must be ignored)
+        conn3.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                "conv-agy-sub",
+                "Subagent Research",
+                "Internal subagent",
+                now.isoformat(),
+                json.dumps(["file:///D:/Projetos/sub-only"]),
+                "conv-agy-1",
+                1,
+            ),
+        )
+    conn3.close()
+
+    # Curated Antigravity Knowledge Item
+    ki_dir = ag_dir / "knowledge" / "tauri-window-patterns" / "artifacts"
+    ki_dir.mkdir(parents=True)
+    (ki_dir / "overview.md").write_text(
+        "# Tauri Window Patterns\nAlways disable transparent decorations flicker on Windows 11.\n",
+        encoding="utf-8",
+    )
+
     # --- 3. Dry run first ---
     dry = bootstrap_vault(vault, home_dir=fake_home, days=14, dry_run=True, now=now)
     assert dry.dry_run is True
-    assert set(dry.detected_agents) == {"claude", "codex"}
+    assert set(dry.detected_agents) == {"claude", "codex", "antigravity"}
     assert len(dry.imported_profile) == 3  # Claude CLAUDE.md + user_role.md + Codex AGENTS.md
-    assert len(dry.imported_long) == 2     # Claude feedback_testing.md + Codex stage1 memory
-    assert len(dry.imported_short) == 1    # Both Claude & Codex recent sessions merged under `my-saas`!
+    assert len(dry.imported_long) == 3     # Claude feedback + Codex stage1 + Antigravity KI
+    assert len(dry.imported_short) == 1    # Claude + Codex + Antigravity all merged under `my-saas`!
+    assert dry.imported_short[0].source_agent == "antigravity+claude+codex"
     assert not vault.exists()
 
     # --- 4. Real bootstrap run ---
     res = bootstrap_vault(vault, home_dir=fake_home, days=14, dry_run=False, auto_commit=False, now=now)
     assert len(res.imported_profile) == 3
-    assert len(res.imported_long) == 2
+    assert len(res.imported_long) == 3
     assert len(res.imported_short) == 1
     assert res.imported_short[0].project == "my-saas"
 
@@ -238,6 +320,10 @@ def test_bootstrap_claude_and_codex_end_to_end_and_idempotency(tmp_path: Path) -
     assert "src/billing.py" in digest_text
     assert "Stripe Webhook Retry Fix" in digest_text
     assert "Add rate limiter middleware" in digest_text  # Merged from Codex!
+    assert "Antigravity Theme Switcher" in digest_text   # Merged from Antigravity!
+    assert "src/theme.ts" in digest_text
+    assert "secret12345678" not in digest_text
+    assert not (vault / "projects" / "sub-only").exists()
 
     claude_prof_text = (vault / "profile/imported-claude-global-rules.md").read_text(encoding="utf-8")
     assert "Managed block that must not be self-imported" not in claude_prof_text
@@ -260,4 +346,4 @@ def test_bootstrap_claude_and_codex_end_to_end_and_idempotency(tmp_path: Path) -
     assert len(res2.imported_profile) == 0
     assert len(res2.imported_long) == 0
     assert len(res2.imported_short) == 0
-    assert res2.skipped_existing == 6
+    assert res2.skipped_existing == 7

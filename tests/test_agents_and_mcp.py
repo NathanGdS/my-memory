@@ -50,12 +50,23 @@ def test_setup_agents_portable_configs_and_no_gemini(tmp_path: Path) -> None:
     t_text2 = codex_toml.read_text(encoding="utf-8")
     assert t_text2.count("[mcp_servers.my-memory]") == 1
 
-    # Verify Antigravity config created without touching .gemini/
+    # Verify Antigravity config created without touching .gemini/ when .gemini/antigravity doesn't exist
     ag_json = fake_home / ".antigravity" / "mcp_config.json"
     assert ag_json.is_file()
     ag_data = json.loads(ag_json.read_text(encoding="utf-8"))
     assert ag_data["mcpServers"]["my-memory"] == {"command": "my-memory", "args": ["mcp"]}
     assert not (fake_home / ".gemini").exists()
+
+    # When native Antigravity app directory (~/.gemini/antigravity) exists, configure mcp_config.json there
+    native_ag = fake_home / ".gemini" / "antigravity"
+    native_ag.mkdir(parents=True)
+    setup_agents(home_dir=fake_home, agents=["antigravity"])
+    native_cfg = native_ag / "mcp_config.json"
+    assert native_cfg.is_file()
+    assert json.loads(native_cfg.read_text(encoding="utf-8"))["mcpServers"]["my-memory"] == {
+        "command": "my-memory",
+        "args": ["mcp"],
+    }
 
 
 def test_mcp_stdio_end_to_end_all_six_tools(tmp_path: Path) -> None:

@@ -76,7 +76,8 @@ def _detect_agent_installed(agent: str, home: Path) -> bool:
         return (home / ".codex").exists() or shutil.which("codex") is not None
     if agent == "antigravity":
         return (
-            (home / ".antigravity").exists()
+            (home / ".gemini" / "antigravity").exists()
+            or (home / ".antigravity").exists()
             or (home / ".config" / "antigravity").exists()
             or shutil.which("antigravity") is not None
             or shutil.which("agy") is not None
@@ -90,6 +91,9 @@ def _config_path_for_agent(agent: str, home: Path) -> Path:
     if agent == "codex":
         return home / ".codex" / "config.toml"
     if agent == "antigravity":
+        native_ag = home / ".gemini" / "antigravity"
+        if native_ag.is_dir():
+            return native_ag / "mcp_config.json"
         xdg = home / ".config" / "antigravity" / "mcp_config.json"
         if xdg.exists():
             return xdg
