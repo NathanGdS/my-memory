@@ -14,6 +14,7 @@ from my_memory.briefing import DEFAULT_BRIEFING_MAX_CHARS, build_briefing
 from my_memory.config import PROMOTE_HITS_THRESHOLD
 from my_memory.consolidate import _has_profile_tag, consolidate_vault
 from my_memory.models import parse_markdown_note
+from my_memory.project_context import capture_workspace_activity, ensure_project_overview
 from my_memory.vault import init_vault, list_note_files
 
 HOOK_TRIGGER_REMINDER = (
@@ -24,6 +25,9 @@ HOOK_TRIGGER_REMINDER = (
     "  - Project-specific rule or decision -> `tier=\"long\"`, `kind=\"rule\"` (or `\"decision\"`), `project=\"<project>\"`\n"
     "- When you solve a non-obvious bug or uncover an environment gotcha, call `memory_save` "
     "with `tier=\"short\"`, `kind=\"gotcha\"`.\n"
+    "- After finishing a meaningful feature/fix or pausing unfinished work, call "
+    "`memory_handoff(project, action=\"write\", summary=..., next_steps=..., from_agent=...)` "
+    "so another agent can resume immediately.\n"
     "- Always persist durable rules via `my-memory` (`memory_save`) so Claude Code, Codex, and Antigravity share them.\n"
 )
 
@@ -87,6 +91,48 @@ def infer_project_from_payload(
     return None
 
 
+def _normalize_repo_root(raw_path: str) -> Path | None:
+    """Resolve a workspace path and strip nested .claude/worktrees/<name> suffixes if present."""
+    fs_str = _uri_to_fs_path(raw_path)
+    if not fs_str:
+        return None
+    p = Path(fs_str).expanduser()
+    parts_lower = [part.lower() for part in p.parts]
+    for marker in (".claude", ".git"):
+        if marker in parts_lower:
+            idx = parts_lower.index(marker)
+            if idx + 1 < len(parts_lower) and parts_lower[idx + 1] == "worktrees" and idx > 0:
+                p = Path(*p.parts[:idx])
+                break
+    return p if p.is_dir() else None
+
+
+def extract_workspace_path_from_payload(
+    payload: dict[str, Any],
+    *,
+    fallback_cwd: Path | None = None,
+) -> Path | None:
+    """Extract an existing local workspace directory from hook payload (workspacePaths or cwd)."""
+    ws_paths = payload.get("workspacePaths")
+    if isinstance(ws_paths, list):
+        for raw_ws in ws_paths:
+            if isinstance(raw_ws, str) and raw_ws.strip():
+                found = _normalize_repo_root(raw_ws)
+                if found is not None:
+                    return found
+
+    cwd_val = payload.get("cwd")
+    if isinstance(cwd_val, str) and cwd_val.strip():
+        found = _normalize_repo_root(cwd_val)
+        if found is not None:
+            return found
+
+    if fallback_cwd is not None:
+        return _normalize_repo_root(str(fallback_cwd))
+
+    return None
+
+
 def _needs_consolidation(vault_dir: Path, *, today: dt.date | None = None) -> bool:
     """Fast (<5ms) check: True if any short/ note is ready to promote/archive or index.md is stale."""
     vault_resolved = vault_dir.resolve()
@@ -96,7 +142,7 @@ def _needs_consolidation(vault_dir: Path, *, today: dt.date | None = None) -> bo
     today_str = (today or dt.date.today()).isoformat()
     for fpath in list_note_files(vault_resolved):
         rel_posix = fpath.relative_to(vault_resolved).as_posix()
-        if "/short/" not in f"/{rel_posix}":
+        if "/short/" not in f"/{rel_posix}" or fpath.name == "recent-activity.md":
             continue
         try:
             note = parse_markdown_note(fpath.read_text(encoding="utf-8"), rel_posix)
@@ -134,7 +180,15 @@ def format_session_start_output(
     if not vault_resolved.exists():
         init_vault(vault_resolved)
 
-    proj = infer_project_from_payload(payload or {}, explicit_project=explicit_project)
+    hook_payload = payload or {}
+    proj = infer_project_from_payload(hook_payload, explicit_project=explicit_project)
+    ws_path = extract_workspace_path_from_payload(hook_payload)
+    if proj and ws_path is not None:
+        try:
+            ensure_project_overview(vault_resolved, proj, workspace_path=ws_path)
+        except Exception:
+            pass
+
     briefing = build_briefing(vault_resolved, project=proj, max_chars=max_chars)
     combined = briefing.rstrip() + "\n" + HOOK_TRIGGER_REMINDER
 
@@ -166,17 +220,23 @@ def run_session_end_hook(
     explicit_project: str | None = None,
     force: bool = False,
 ) -> str:
-    """Run debounced consolidation on SessionEnd / Stop and return valid agent hook stdout."""
+    """Capture workspace activity and run debounced consolidation on SessionEnd / Stop."""
     vault_resolved = vault_dir.resolve()
+    hook_payload = payload or {}
+    agent_norm = agent.strip().lower()
     try:
-        if vault_resolved.exists() and (force or _needs_consolidation(vault_resolved)):
-            proj = infer_project_from_payload(payload or {}, explicit_project=explicit_project)
-            consolidate_vault(vault_resolved, project=proj, dry_run=False, auto_commit=True)
+        if vault_resolved.exists():
+            proj = infer_project_from_payload(hook_payload, explicit_project=explicit_project)
+            ws_path = extract_workspace_path_from_payload(hook_payload)
+            if proj and ws_path is not None:
+                ensure_project_overview(vault_resolved, proj, workspace_path=ws_path)
+                capture_workspace_activity(vault_resolved, proj, ws_path, agent=agent_norm or "agent")
+            if force or _needs_consolidation(vault_resolved):
+                consolidate_vault(vault_resolved, project=proj, dry_run=False, auto_commit=True)
     except Exception:
         # Never block or crash an agent's Stop / SessionEnd lifecycle hook
         pass
 
-    agent_norm = agent.strip().lower()
     if agent_norm == "antigravity":
         # Strict Antigravity StopHookResult contract ("continue" blocks stop; any other value allows stop)
         return json.dumps({"decision": "allow"})

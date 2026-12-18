@@ -1,4 +1,4 @@
-"""Lightweight session-start briefing generator (~2k chars budget)."""
+"""Lightweight session-start briefing generator (~3.5k chars budget)."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ from pathlib import Path
 from my_memory.config import DEFAULT_PROJECT
 from my_memory.handoff import read_handoff
 from my_memory.models import Note, parse_markdown_note, slugify
-from my_memory.vault import list_note_files
+from my_memory.project_context import list_project_summaries
+from my_memory.vault import is_placeholder_profile_note, list_note_files
 
-DEFAULT_BRIEFING_MAX_CHARS = 2500
+DEFAULT_BRIEFING_MAX_CHARS = 3500
 
 
 def _strip_heading(body: str) -> str:
@@ -27,17 +28,26 @@ def _truncate(text: str, limit: int) -> str:
     return text[: limit - 19].rstrip() + "\n... [truncated]"
 
 
+def _compact_block(body: str, limit: int) -> str:
+    content = _strip_heading(body)
+    if len(content) <= limit:
+        return content
+    return content[: limit - 3].rstrip() + "..."
+
+
 def build_briefing(
     vault_dir: Path,
     *,
     project: str | None = None,
     max_chars: int = DEFAULT_BRIEFING_MAX_CHARS,
 ) -> str:
-    """Build a compact session-start briefing: profile/ + open handoff + pinned/long/short index."""
+    """Build a compact session-start briefing: project overview + handoff + recent activity + profile + index."""
     vault_resolved = vault_dir.resolve()
     proj_slug = slugify(project, max_len=48) if project else None
 
     profile_notes: list[Note] = []
+    overview_note: Note | None = None
+    activity_note: Note | None = None
     pinned_notes: list[Note] = []
     long_notes: list[Note] = []
     short_notes: list[Note] = []
@@ -46,11 +56,18 @@ def build_briefing(
         rel_posix = fpath.relative_to(vault_resolved).as_posix()
         note = parse_markdown_note(fpath.read_text(encoding="utf-8"), rel_posix)
         if note.tier == "profile":
-            profile_notes.append(note)
+            if not is_placeholder_profile_note(note):
+                profile_notes.append(note)
         elif note.tier == "archive":
             continue
         else:
             if proj_slug and note.project != proj_slug:
+                continue
+            if proj_slug and rel_posix == f"projects/{proj_slug}/long/overview.md":
+                overview_note = note
+                continue
+            if proj_slug and rel_posix == f"projects/{proj_slug}/short/recent-activity.md":
+                activity_note = note
                 continue
             if note.pinned:
                 pinned_notes.append(note)
@@ -63,18 +80,13 @@ def build_briefing(
     header = f"# Memory Briefing ({proj_slug})" if proj_slug else "# Memory Briefing (Global)"
     sections.append(header)
 
-    # 1. Global profile
-    if profile_notes:
-        prof_lines = ["## Profile (Global)"]
-        for n in sorted(profile_notes, key=lambda x: x.path):
-            content = _strip_heading(n.body)
-            compact = " ".join(line.strip() for line in content.splitlines() if line.strip())
-            if len(compact) > 220:
-                compact = compact[:217].rstrip() + "..."
-            prof_lines.append(f"- **{n.title}** (`{n.path}`): {compact}")
-        sections.append("\n".join(prof_lines))
+    # 1. Project Overview (inline, highest priority for project sessions)
+    if proj_slug and overview_note is not None:
+        ov_text = _compact_block(overview_note.body, 650)
+        if ov_text:
+            sections.append(f"## Project Overview (`{overview_note.path}`)\n{ov_text}")
 
-    # 2. Open handoff for project
+    # 2. Open Handoff for active project
     target_proj = proj_slug or DEFAULT_PROJECT
     handoff = read_handoff(vault_resolved, target_proj)
     if handoff.exists and handoff.status == "open":
@@ -87,7 +99,40 @@ def build_briefing(
             h_lines.append(f"**Next Steps:** {handoff.next_steps}")
         sections.append("\n".join(h_lines))
 
-    # 3. Pinned + Long + Short titles (map only; agent uses memory_search/memory_read for details)
+    # 3. Recent Git / Session Activity (inline for project sessions)
+    if proj_slug and activity_note is not None:
+        act_text = _compact_block(activity_note.body, 650)
+        if act_text:
+            sections.append(f"## Recent Activity (`{activity_note.path}`)\n{act_text}")
+
+    # 4. Known Projects map (for global sessions without a specific project)
+    if not proj_slug:
+        proj_summaries = list_project_summaries(vault_resolved)
+        if proj_summaries:
+            p_lines = ["## Known Projects"]
+            for ps in proj_summaries[:12]:
+                bits: list[str] = [f"**{ps.project}**"]
+                if ps.repo_path:
+                    bits.append(f"`{ps.repo_path}`")
+                if ps.has_open_handoff:
+                    bits.append("[OPEN HANDOFF]")
+                if ps.summary:
+                    bits.append(f"— {ps.summary}")
+                p_lines.append("- " + " ".join(bits))
+            sections.append("\n".join(p_lines))
+
+    # 5. Global Profile (non-placeholder rules/preferences)
+    if profile_notes:
+        prof_lines = ["## Profile (Global)"]
+        for n in sorted(profile_notes, key=lambda x: x.path):
+            content = _strip_heading(n.body)
+            compact = " ".join(line.strip() for line in content.splitlines() if line.strip())
+            if len(compact) > 220:
+                compact = compact[:217].rstrip() + "..."
+            prof_lines.append(f"- **{n.title}** (`{n.path}`): {compact}")
+        sections.append("\n".join(prof_lines))
+
+    # 6. Pinned + Long + Short titles (map only; agent uses memory_search/memory_read for details)
     map_lines: list[str] = []
     if pinned_notes:
         map_lines.append("## Pinned Notes")

@@ -43,6 +43,21 @@ _PROFILE_TEMPLATES: dict[str, tuple[str, list[str], str]] = {
     ),
 }
 
+_PLACEHOLDER_BODIES: frozenset[str] = frozenset(
+    " ".join(body.strip().split()).lower() for _, _, body in _PROFILE_TEMPLATES.values()
+)
+
+
+def is_placeholder_profile_note(note: Note) -> bool:
+    """Return True if a profile note still only contains its untouched default template text."""
+    if note.tier != "profile":
+        return False
+    lines = note.body.strip().splitlines()
+    if lines and lines[0].lstrip().startswith("# "):
+        lines = lines[1:]
+    normalized = " ".join(" ".join(lines).split()).lower()
+    return not normalized or normalized in _PLACEHOLDER_BODIES
+
 _VAULT_GITIGNORE = """# Derived SQLite FTS5 index (rebuilt locally via `my-memory reindex`)
 .index/
 *.sqlite

@@ -40,7 +40,9 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
             "memory_save(tier='short', kind='gotcha', project='<repo-name>').\n"
             "3. RECALL: Call memory_briefing(project) at session start (if not already injected) and "
             "memory_search(query, project) before assuming project context or debugging a recurring issue.\n"
-            "4. HANDOFF: Call memory_handoff(project, action='write', ...) when handing off unfinished work.\n"
+            "4. CONTINUITY & HANDOFF: After completing a meaningful feature/fix or pausing unfinished work, "
+            "call memory_handoff(project, action='write', summary=..., next_steps=..., from_agent=...) so any "
+            "other agent can immediately resume with full context.\n"
             "Always persist durable rules in my-memory rather than agent-isolated local memory."
         ),
     )

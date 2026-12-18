@@ -216,6 +216,8 @@ def consolidate_vault(
 
         if note.tier != "short":
             continue
+        if fpath.name == "recent-activity.md":
+            continue
         if proj_filter and note.project != proj_filter:
             continue
 

@@ -53,6 +53,13 @@ def test_briefing_includes_profile_handoff_and_respects_budget(tmp_path: Path) -
     vault = tmp_path / "vault"
     init_vault(vault, git_init=False)
 
+    create_note(
+        vault,
+        title="Coding Style",
+        body="Prefer TDD and SOLID principles.",
+        tier="profile",
+        kind="rule",
+    )
     n = create_note(
         vault,
         title="Arquitetura SQLite",
@@ -66,6 +73,8 @@ def test_briefing_includes_profile_handoff_and_respects_budget(tmp_path: Path) -
 
     text = build_briefing(vault, project="demo", max_chars=2500)
     assert "Profile (Global)" in text
+    assert "Coding Style" in text
+    assert "Document your preferred language" not in text  # placeholder skipped
     assert "Open Handoff" in text
     assert "Falta só MCP." in text
     assert "Arquitetura SQLite" in text
@@ -74,6 +83,44 @@ def test_briefing_includes_profile_handoff_and_respects_budget(tmp_path: Path) -
     tiny = build_briefing(vault, project="demo", max_chars=180)
     assert len(tiny) <= 180
     assert "[truncated]" in tiny
+
+
+def test_profile_apply_skips_placeholders_and_deduplicates_existing_rules(tmp_path: Path) -> None:
+    vault = tmp_path / "vault"
+    init_vault(vault, git_init=False)
+    create_note(
+        vault,
+        title="Global Rules",
+        body="- Always test before saying DONE.\n- Never add Co-Authored-By in commits.\n",
+        tier="profile",
+        kind="profile",
+    )
+    create_note(
+        vault,
+        title="TDD Preference",
+        body="Prefer Test-Driven Development for all new features.",
+        tier="profile",
+        kind="rule",
+    )
+
+    target = tmp_path / ".claude" / "CLAUDE.md"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        "# Global Rules\n\n"
+        "- Always test before saying DONE.\n"
+        "- Never add Co-Authored-By in commits.\n",
+        encoding="utf-8",
+    )
+
+    apply_profile_to_file(vault, target)
+    content = target.read_text(encoding="utf-8")
+    # Global Rules already exists outside markers -> must NOT be duplicated inside managed block
+    assert content.count("Always test before saying DONE.") == 1
+    # Unique profile rule MUST be included
+    assert "Prefer Test-Driven Development" in content
+    # Default placeholder templates MUST be skipped
+    assert "Document your preferred language" not in content
+    assert "Document your preferred languages" not in content
 
 
 def test_profile_apply_is_idempotent_and_preserves_user_content(tmp_path: Path) -> None:
