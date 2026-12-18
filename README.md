@@ -43,7 +43,7 @@ uv pip install -e ".[dev]"
 ## Quickstart
 
 ```bash
-# 1. Create ~/my-memory/, register MCP across detected agents, AND bootstrap from existing sessions
+# 1. Create ~/my-memory/, install MCP + lifecycle hooks + global triggers, AND bootstrap existing sessions
 my-memory init --setup-agents --bootstrap
 
 # (Optional) Preview what bootstrap would import first without writing files:
@@ -51,10 +51,19 @@ my-memory bootstrap --dry-run
 
 # (Optional) Force-configure all 3 supported agents (Claude Code, Codex, Antigravity):
 my-memory init --setup-agents --agents all
-
-# 2. (Optional) Sync your global profile block into ~/.claude/CLAUDE.md
-my-memory profile apply
 ```
+
+### Automatic Memory Triggers & Lifecycle Hooks
+
+Running `my-memory init --setup-agents` configures **3 automatic triggers** across **Claude Code**, **Codex**, and **Antigravity** so memory stays active without manual babysitting:
+
+1. **Immediate Intent & Correction Capture (MCP + Global Rules):**
+   - Injects imperative trigger instructions in the MCP server and global agent rule files (`~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`).
+   - Saying *"always do X"*, *"never do Y"*, *"remember that..."*, or correcting the agent triggers an **immediate** `memory_save` call (`tier="profile"` for personal/cross-project habits; `tier="long"` for repo-specific rules/decisions; `tier="short"` for newly solved bug gotchas) — writing to `my-memory` so all 3 agents share the rule immediately.
+2. **Automatic `SessionStart` Briefing Hook:**
+   - Registers a lightweight `SessionStart` hook (`~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json`) that detects your active project (even inside `.claude/worktrees/...`) and injects `memory_briefing(project)` automatically on turn 1.
+3. **Debounced `SessionEnd` / `Stop` Auto-Consolidation Hook:**
+   - Automatically promotes hot `short/` notes (`hits >= 3`, decisions, rules) to `long/` or `profile/`, archives expired notes, refreshes `index.md`, and commits to your local vault when needed (`<5ms` check when clean).
 
 ### Zero-Cold-Start Bootstrap (`my-memory bootstrap`)
 
@@ -139,7 +148,7 @@ Notes edited manually in Obsidian (even without YAML frontmatter) are parsed and
   command = "my-memory"
   args = ["mcp"]
   ```
-- **Antigravity (`~/.gemini/antigravity/mcp_config.json`):**
+- **Antigravity (`~/.gemini/config/mcp_config.json`):**
   ```json
   {
     "mcpServers": {
@@ -197,8 +206,12 @@ my-memory handoff my-app --action claim --from-agent codex
 # Consolidate short-term memory (use --dry-run to preview)
 my-memory consolidate [--project my-app] [--dry-run]
 
-# Sync global profile/ preferences into an agent instruction file
-my-memory profile apply [--target ~/.claude/CLAUDE.md]
+# Sync global profile/ preferences into agent instruction files
+my-memory profile apply [--target ~/.claude/CLAUDE.md] [--all-agents]
+
+# Lifecycle hook handlers (invoked automatically by Claude Code, Codex, and Antigravity)
+my-memory hook session-start --agent <claude|codex|antigravity>
+my-memory hook session-end --agent <claude|codex|antigravity>
 
 # Rebuild the SQLite FTS5 index from Markdown
 my-memory reindex

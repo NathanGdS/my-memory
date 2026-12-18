@@ -15,6 +15,7 @@ from my_memory.briefing import DEFAULT_BRIEFING_MAX_CHARS, build_briefing
 from my_memory.config import DEFAULT_TTL_DAYS, VALID_KINDS, VALID_TIERS, resolve_vault_dir
 from my_memory.consolidate import consolidate_vault
 from my_memory.handoff import claim_handoff, read_handoff, write_handoff
+from my_memory.hooks import format_session_start_output, parse_hook_stdin, run_session_end_hook
 from my_memory.index import reindex_vault, search_notes, upsert_note
 from my_memory.models import parse_ttl_days
 from my_memory.profile_sync import apply_profile_to_file
@@ -46,11 +47,6 @@ def _cmd_init(args: argparse.Namespace, vault_dir: Path) -> int:
     indexed = reindex_vault(vault_dir)
     result["indexed_notes"] = indexed
 
-    agent_results = []
-    if args.setup_agents:
-        agent_results = [asdict(r) for r in setup_agents(agents=args.agents or None)]
-        result["agents"] = agent_results
-
     boot_res: BootstrapResult | None = None
     if args.bootstrap:
         boot_res = bootstrap_vault(
@@ -60,6 +56,19 @@ def _cmd_init(args: argparse.Namespace, vault_dir: Path) -> int:
         )
         result["bootstrap"] = asdict(boot_res)
         result["indexed_notes"] = boot_res.indexed_notes
+
+    agent_results = []
+    if args.setup_agents:
+        agent_results = [
+            asdict(r)
+            for r in setup_agents(
+                vault_dir=vault_dir,
+                agents=args.agents or None,
+                install_hooks=not args.no_hooks,
+                sync_rules=not args.no_rules,
+            )
+        ]
+        result["agents"] = agent_results
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -76,9 +85,15 @@ def _cmd_init(args: argparse.Namespace, vault_dir: Path) -> int:
     print(f"Updated SQLite FTS5 index ({result['indexed_notes']} notes).")
 
     if args.setup_agents:
-        print("\nAgent MCP configuration:")
+        print("\nAgent MCP, hooks & trigger configuration:")
         for ar in agent_results:
-            print(f"  - {ar['agent']}: {ar['status']} ({ar['config_path']})")
+            extras = []
+            if ar.get("hooks_path"):
+                extras.append(f"hooks={ar['hooks_path']}")
+            if ar.get("rules_path"):
+                extras.append(f"rules={ar['rules_path']}")
+            extra_str = f" [{', '.join(extras)}]" if extras else ""
+            print(f"  - {ar['agent']}: {ar['status']} ({ar['config_path']}){extra_str}")
 
     if boot_res is not None:
         print()
@@ -282,13 +297,49 @@ def _cmd_consolidate(args: argparse.Namespace, vault_dir: Path) -> int:
 
 
 def _cmd_profile_apply(args: argparse.Namespace, vault_dir: Path) -> int:
-    target = Path(args.target) if args.target else (Path.home() / ".claude" / "CLAUDE.md")
-    res = apply_profile_to_file(vault_dir, target)
+    targets: list[Path] = []
+    if args.target:
+        targets.append(Path(args.target))
+    elif args.all_agents:
+        home = Path.home()
+        targets.append(home / ".claude" / "CLAUDE.md")
+        if (home / ".codex").exists():
+            targets.append(home / ".codex" / "AGENTS.md")
+    else:
+        targets.append(Path.home() / ".claude" / "CLAUDE.md")
+
+    results = [apply_profile_to_file(vault_dir, t) for t in targets]
     if args.json:
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        payload = results[0] if len(results) == 1 and not args.all_agents else results
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
-    print(f"Applied profile ({res['action']}): {res['target']}")
+    for r in results:
+        print(f"Applied profile ({r['action']}): {r['target']}")
     return 0
+
+
+def _cmd_hook(args: argparse.Namespace, vault_dir: Path) -> int:
+    payload = parse_hook_stdin()
+    if args.event == "session-start":
+        out = format_session_start_output(
+            vault_dir,
+            agent=args.agent,
+            payload=payload,
+            explicit_project=args.project,
+        )
+        print(out)
+        return 0
+    if args.event == "session-end":
+        out = run_session_end_hook(
+            vault_dir,
+            agent=args.agent,
+            payload=payload,
+            explicit_project=args.project,
+            force=args.force,
+        )
+        print(out)
+        return 0
+    raise ValueError(f"Unknown hook event: {args.event}")
 
 
 def _cmd_reindex(args: argparse.Namespace, vault_dir: Path) -> int:
@@ -355,6 +406,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--bootstrap",
         action="store_true",
         help="Import global rules, curated memories, and recent sessions from installed agents",
+    )
+    p_init.add_argument(
+        "--no-hooks",
+        action="store_true",
+        help="Skip installing SessionStart and SessionEnd/Stop lifecycle hooks during --setup-agents",
+    )
+    p_init.add_argument(
+        "--no-rules",
+        action="store_true",
+        help="Skip syncing global trigger rules into ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md",
     )
     p_init.add_argument(
         "--days",
@@ -452,10 +513,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof_apply = profile_sub.add_parser(
         "apply",
         parents=[common],
-        help="Sync global profile/ block into an agent instruction file (default: ~/.claude/CLAUDE.md)",
+        help="Sync global profile/ block into agent instruction files (default: ~/.claude/CLAUDE.md)",
     )
     p_prof_apply.add_argument("--target", default=None, help="Target instruction file (default: ~/.claude/CLAUDE.md)")
+    p_prof_apply.add_argument(
+        "--all-agents",
+        action="store_true",
+        help="Sync into both ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md (when Codex is installed)",
+    )
     p_prof_apply.set_defaults(func=_cmd_profile_apply)
+
+    # hook
+    p_hook = sub.add_parser("hook", parents=[common], help="Execute an agent lifecycle hook handler")
+    p_hook.add_argument("event", choices=("session-start", "session-end"), help="Lifecycle hook event")
+    p_hook.add_argument("--agent", default="claude", choices=SUPPORTED_AGENTS, help="Calling agent format")
+    p_hook.add_argument("--project", default=None, help="Explicit project override")
+    p_hook.add_argument("--force", action="store_true", help="Bypass consolidation debounce on session-end")
+    p_hook.set_defaults(func=_cmd_hook)
 
     # reindex
     p_reindex = sub.add_parser("reindex", parents=[common], help="Rebuild the SQLite FTS5 index from Markdown files")

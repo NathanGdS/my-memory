@@ -30,10 +30,18 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
     mcp = _MCPServer(
         "my-memory",
         instructions=(
-            "Portable local memory backed by Markdown + Git + SQLite FTS5. "
-            "Call memory_briefing(project) at session start, memory_search(query, project) "
-            "before assuming project context or debugging a recurring issue, and "
-            "memory_save / memory_handoff when recording decisions, gotchas, or handing off to another agent."
+            "Shared local memory across Claude Code, Codex, and Antigravity (Markdown + Git + SQLite FTS5).\n"
+            "MANDATORY TRIGGERS — call these tools proactively WITHOUT waiting to be asked:\n"
+            "1. IMMEDIATE RULE/PREFERENCE SAVE: Whenever the user states a standing preference, workflow habit, "
+            "correction, or says 'always do X', 'never do Y', or 'remember that...', IMMEDIATELY call memory_save:\n"
+            "   - Cross-project / personal rule -> tier='profile', kind='rule', pinned=True\n"
+            "   - Project-specific rule or decision -> tier='long', kind='rule' (or 'decision'), project='<repo-name>'\n"
+            "2. GOTCHA / BUG FIX SAVE: When you solve a non-obvious bug or uncover an environment quirk, call "
+            "memory_save(tier='short', kind='gotcha', project='<repo-name>').\n"
+            "3. RECALL: Call memory_briefing(project) at session start (if not already injected) and "
+            "memory_search(query, project) before assuming project context or debugging a recurring issue.\n"
+            "4. HANDOFF: Call memory_handoff(project, action='write', ...) when handing off unfinished work.\n"
+            "Always persist durable rules in my-memory rather than agent-isolated local memory."
         ),
     )
 
@@ -77,7 +85,7 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
         ttl_days: int = DEFAULT_TTL_DAYS,
         pinned: bool = False,
     ) -> str:
-        """Save a Markdown note into short/ (with TTL), long/, or profile/ and immediately index it in FTS5."""
+        """Save a Markdown note and index it in FTS5. Call IMMEDIATELY when the user states 'always/never/remember' or corrects you (tier='profile', kind='rule', pinned=True for global rules; tier='long', kind='rule'|'decision' for project rules; tier='short', kind='gotcha' for bug fixes)."""
         vault_dir = _vault()
         note = create_note(
             vault_dir,

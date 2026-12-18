@@ -1,4 +1,4 @@
-"""Sync global profile/ notes into agent instruction files (e.g., ~/.claude/CLAUDE.md)."""
+"""Sync global profile/ notes and mandatory memory triggers into agent instruction files."""
 
 from __future__ import annotations
 
@@ -16,39 +16,47 @@ _BLOCK_RE = re.compile(
 )
 
 _AGENT_MEMORY_RULE = (
-    "- At session start in a project, call `memory_briefing(project)`.\n"
-    "- Before assuming project context or debugging a recurring issue, call `memory_search(query, project)`.\n"
-    "- When you uncover a gotcha, make an architectural decision, or switch agents, "
-    "persist it with `memory_save(...)` or `memory_handoff(...)`."
+    "- **Immediate Save on Preferences / Rules (`always` / `never` / corrections):** Whenever the user states a "
+    "standing preference, workflow rule, correction, or says \"always do X\", \"never do Y\", or \"remember that...\", "
+    "**IMMEDIATELY** call `memory_save` in the same turn without waiting to be asked:\n"
+    "  - Cross-project / personal preference -> `tier=\"profile\"`, `kind=\"rule\"`, `pinned=True`\n"
+    "  - Project-specific rule or architectural decision -> `tier=\"long\"`, `kind=\"rule\"` (or `\"decision\"`), `project=\"<repo-name>\"`\n"
+    "- **Gotcha / Bug Fix Capture:** When you uncover a non-obvious root cause or environment quirk, save it via "
+    "`memory_save(..., tier=\"short\", kind=\"gotcha\", project=\"<repo-name>\")`.\n"
+    "- **Recall Before Guessing:** Call `memory_briefing(project)` at session start (if not already injected by hook) "
+    "and `memory_search(query, project)` before assuming project context or debugging a recurring error.\n"
+    "- **Shared Source of Truth:** Always persist durable rules in `my-memory` (`memory_save`) rather than "
+    "agent-isolated local memory so Claude Code, Codex, and Antigravity stay synchronized."
 )
 
 
 def render_profile_block(vault_dir: Path) -> str:
-    """Render a managed Markdown block summarizing vault/profile/*.md + memory usage instructions."""
+    """Render a managed Markdown block summarizing vault/profile/*.md + mandatory memory triggers."""
     vault_resolved = vault_dir.resolve()
     lines: list[str] = [
         START_MARKER,
         "## Global Memory Profile (`my-memory`)",
         "",
-        "### How to Use MCP Memory",
+        "### Mandatory Memory Triggers",
         _AGENT_MEMORY_RULE,
         "",
     ]
 
-    profile_files = [
-        p for p in list_note_files(vault_resolved) if p.relative_to(vault_resolved).parts[0] == "profile"
-    ]
-    for fpath in sorted(profile_files):
-        rel_posix = fpath.relative_to(vault_resolved).as_posix()
-        note = parse_markdown_note(fpath.read_text(encoding="utf-8"), rel_posix)
-        body_lines = note.body.strip().splitlines()
-        if body_lines and body_lines[0].lstrip().startswith("# "):
-            body_lines = body_lines[1:]
-        content = "\n".join(body_lines).strip()
-        if content:
-            lines.append(f"### {note.title}")
-            lines.append(content)
-            lines.append("")
+    if vault_resolved.exists():
+        profile_files = [
+            p for p in list_note_files(vault_resolved) if p.relative_to(vault_resolved).parts[0] == "profile"
+        ]
+        for fpath in sorted(profile_files):
+            rel_posix = fpath.relative_to(vault_resolved).as_posix()
+            note = parse_markdown_note(fpath.read_text(encoding="utf-8"), rel_posix)
+            body_lines = note.body.strip().splitlines()
+            if body_lines and body_lines[0].lstrip().startswith("# "):
+                body_lines = body_lines[1:]
+            content = "\n".join(body_lines).strip()
+            if content:
+                lines.append(f"### {note.title}")
+                lines.append(content)
+                lines.append("")
 
     lines.append(END_MARKER)
     return "\n".join(lines).rstrip() + "\n"
