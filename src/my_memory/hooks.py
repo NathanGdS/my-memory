@@ -40,7 +40,7 @@ def parse_hook_stdin(raw_stdin: str | None = None) -> dict[str, Any]:
             raw_stdin = sys.stdin.read()
         except OSError:
             return {}
-    raw_stdin = (raw_stdin or "").strip()
+    raw_stdin = (raw_stdin or "").lstrip("\ufeff").strip()
     if not raw_stdin:
         return {}
     try:
