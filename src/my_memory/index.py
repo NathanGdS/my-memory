@@ -165,9 +165,15 @@ def reindex_vault(vault_dir: Path) -> int:
                 note = parse_markdown_note(raw, rel_posix)
                 _upsert_note_conn(conn, note)
                 count += 1
-        return count
     finally:
         conn.close()
+    db_file = index_db_path(vault_resolved)
+    if db_file.is_file():
+        try:
+            db_file.touch()
+        except OSError:
+            pass
+    return count
 
 
 def build_fts_query(raw_query: str, *, mode: str = "and") -> str:

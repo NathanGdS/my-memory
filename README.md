@@ -216,11 +216,30 @@ my-memory hook session-end --agent <claude|codex|antigravity>
 # Rebuild the SQLite FTS5 index from Markdown
 my-memory reindex
 
+# Open the interactive HTML Telemetry Dashboard (with live 1-click "Sync Now" button)
+my-memory dashboard [--static] [--output ./dashboard.html] [--sync-first]
+
 # Sync your vault across computers via a private Git remote
 my-memory sync
 ```
 
 Every command supports `--vault <path>` and `--json` for scripting.
+
+---
+
+## Interactive Telemetry Dashboard (`my-memory dashboard`)
+
+Inspect the live state and sync freshness of your memory vault in your browser:
+
+```bash
+# Launch local 127.0.0.1 telemetry view with 1-click "Sync Now" button
+my-memory dashboard
+
+# Or generate a standalone offline HTML snapshot and exit immediately
+my-memory dashboard --static
+```
+
+Shows total notes by tier and kind, **exact last-synced timestamps and drift detection** across SQLite FTS5, Git, and each agent (**Claude Code**, **Codex**, **Antigravity** — MCP, hooks, and global rules), short-term promotion progress (`hits` toward `3`), TTL countdowns, per-project activity, open handoffs, `log.md` timeline, and an instant client-side Note Explorer.
 
 ---
 

@@ -14,6 +14,12 @@ from my_memory.bootstrap import DEFAULT_BOOTSTRAP_DAYS, BootstrapResult, bootstr
 from my_memory.briefing import DEFAULT_BRIEFING_MAX_CHARS, build_briefing
 from my_memory.config import DEFAULT_TTL_DAYS, VALID_KINDS, VALID_TIERS, resolve_vault_dir
 from my_memory.consolidate import consolidate_vault
+from my_memory.dashboard import (
+    create_dashboard_server,
+    open_in_browser,
+    perform_dashboard_sync,
+    write_dashboard_html,
+)
 from my_memory.handoff import claim_handoff, read_handoff, write_handoff
 from my_memory.hooks import format_session_start_output, parse_hook_stdin, run_session_end_hook
 from my_memory.index import reindex_vault, search_notes, upsert_note
@@ -360,6 +366,42 @@ def _cmd_sync(args: argparse.Namespace, vault_dir: Path) -> int:
     return 0
 
 
+def _cmd_dashboard(args: argparse.Namespace, vault_dir: Path) -> int:
+    if args.sync_first:
+        perform_dashboard_sync(vault_dir)
+
+    out_override = Path(args.output) if args.output else None
+    html_path = write_dashboard_html(vault_dir, output_path=out_override)
+
+    if args.static:
+        if not args.no_open:
+            open_in_browser(html_path.as_uri())
+        if args.json:
+            print(json.dumps({"mode": "static", "html_path": str(html_path)}, ensure_ascii=False, indent=2))
+            return 0
+        print(f"Dashboard HTML written to: {html_path}")
+        return 0
+
+    server, base_url, _ = create_dashboard_server(vault_dir, host="127.0.0.1", port=args.port)
+    try:
+        if args.json:
+            print(json.dumps({"mode": "live", "url": base_url, "html_path": str(html_path)}, ensure_ascii=False))
+            sys.stdout.flush()
+        else:
+            print(f"Live Telemetry Dashboard running at: {base_url}")
+            print(f"Static snapshot saved at: {html_path}")
+            print("Click 'Sync Now' in the top bar anytime, or press Ctrl+C here to stop.")
+        if not args.no_open:
+            open_in_browser(base_url)
+        server.serve_forever()
+    except KeyboardInterrupt:
+        if not args.json:
+            print("\nDashboard server stopped.")
+    finally:
+        server.server_close()
+    return 0
+
+
 def _cmd_mcp(args: argparse.Namespace, vault_dir: Path) -> int:
     from my_memory.mcp_server import run_stdio_server
 
@@ -540,6 +582,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--remote", default="origin", help="Git remote name (default: origin)")
     p_sync.add_argument("--no-commit", action="store_true", help="Do not auto-commit local changes before pulling")
     p_sync.set_defaults(func=_cmd_sync)
+
+    # dashboard
+    p_dash = sub.add_parser(
+        "dashboard",
+        parents=[common],
+        help="Open the interactive HTML telemetry dashboard with 1-click Sync Now",
+    )
+    p_dash.add_argument(
+        "--static",
+        action="store_true",
+        help="Write standalone HTML file and exit immediately without starting the local sync server",
+    )
+    p_dash.add_argument("--output", default=None, help="Output path for the HTML file (default: <vault>/.index/dashboard.html)")
+    p_dash.add_argument("--port", type=int, default=0, help="Local 127.0.0.1 port (default: 0 = automatic free port)")
+    p_dash.add_argument("--no-open", action="store_true", help="Do not open the dashboard in a browser tab")
+    p_dash.add_argument("--sync-first", action="store_true", help="Run a sync/consolidate pass before opening")
+    p_dash.set_defaults(func=_cmd_dashboard)
 
     # mcp
     p_mcp = sub.add_parser("mcp", parents=[common], help="Start the stdio MCP server")
