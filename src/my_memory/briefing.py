@@ -7,10 +7,12 @@ from pathlib import Path
 from my_memory.config import DEFAULT_PROJECT
 from my_memory.handoff import read_handoff
 from my_memory.models import Note, parse_markdown_note, slugify
-from my_memory.project_context import list_project_summaries
+from my_memory.project_context import extract_project_stack_tokens, list_project_summaries
 from my_memory.vault import is_placeholder_profile_note, list_note_files
 
 DEFAULT_BRIEFING_MAX_CHARS = 3500
+_GUARDRAILS_MAX_ITEMS = 12
+_GUARDRAILS_MAX_CHARS = 900
 
 
 def _strip_heading(body: str) -> str:
@@ -46,6 +48,9 @@ def build_briefing(
     proj_slug = slugify(project, max_len=48) if project else None
 
     profile_notes: list[Note] = []
+    global_frictions: list[Note] = []
+    tech_frictions: list[Note] = []
+    project_frictions: list[Note] = []
     overview_note: Note | None = None
     activity_note: Note | None = None
     pinned_notes: list[Note] = []
@@ -55,11 +60,16 @@ def build_briefing(
     for fpath in list_note_files(vault_resolved):
         rel_posix = fpath.relative_to(vault_resolved).as_posix()
         note = parse_markdown_note(fpath.read_text(encoding="utf-8"), rel_posix)
-        if note.tier == "profile":
-            if not is_placeholder_profile_note(note):
-                profile_notes.append(note)
-        elif note.tier == "archive":
+        if note.tier == "archive":
             continue
+        if note.tier == "profile":
+            if note.kind == "friction":
+                global_frictions.append(note)
+            elif not is_placeholder_profile_note(note):
+                profile_notes.append(note)
+        elif note.tier == "tech":
+            if note.kind == "friction":
+                tech_frictions.append(note)
         else:
             if proj_slug and note.project != proj_slug:
                 continue
@@ -68,6 +78,10 @@ def build_briefing(
                 continue
             if proj_slug and rel_posix == f"projects/{proj_slug}/short/recent-activity.md":
                 activity_note = note
+                continue
+            if note.kind == "friction":
+                if proj_slug:
+                    project_frictions.append(note)
                 continue
             if note.pinned:
                 pinned_notes.append(note)
@@ -98,6 +112,45 @@ def build_briefing(
         if handoff.next_steps:
             h_lines.append(f"**Next Steps:** {handoff.next_steps}")
         sections.append("\n".join(h_lines))
+
+    # 2b. Guardrails (Learned from Frustrations) — high priority so they are never truncated away
+    matched_tech_frictions: list[Note] = []
+    if proj_slug and tech_frictions:
+        stack_tokens = extract_project_stack_tokens(overview_note, include_platform=True)
+        for tn in tech_frictions:
+            if not tn.stack or "general" in tn.stack or (set(tn.stack) & stack_tokens):
+                matched_tech_frictions.append(tn)
+
+    active_guardrails = [*global_frictions, *matched_tech_frictions, *project_frictions]
+    if active_guardrails:
+        active_guardrails.sort(
+            key=lambda n: (
+                -int(n.recurrence or 1),
+                -int(n.pinned),
+                -(int(n.last_accessed.replace("-", "") or "0") if n.last_accessed[:4].isdigit() else 0),
+                n.path,
+            )
+        )
+        g_lines = ["## Guardrails (Learned from Frustrations)"]
+        used_chars = len(g_lines[0])
+        shown = 0
+        for gn in active_guardrails[:_GUARDRAILS_MAX_ITEMS]:
+            cat = gn.category or "other"
+            label = f"tech/{gn.stack[0]}" if (gn.tier == "tech" and gn.stack) else cat
+            rec_badge = f" (x{gn.recurrence})" if gn.recurrence and gn.recurrence > 1 else ""
+            prev_text = (gn.prevention or _strip_heading(gn.body).splitlines()[0] if _strip_heading(gn.body) else gn.title).strip()
+            if len(prev_text) > 160:
+                prev_text = prev_text[:157].rstrip() + "..."
+            line = f"- [{label}]{rec_badge} {prev_text}"
+            if shown > 0 and used_chars + len(line) + 1 > _GUARDRAILS_MAX_CHARS:
+                break
+            g_lines.append(line)
+            used_chars += len(line) + 1
+            shown += 1
+        remaining = len(active_guardrails) - shown
+        if remaining > 0:
+            g_lines.append(f"_+{remaining} more guardrail(s) available via `memory_search`._")
+        sections.append("\n".join(g_lines))
 
     # 3. Recent Git / Session Activity (inline for project sessions)
     if proj_slug and activity_note is not None:

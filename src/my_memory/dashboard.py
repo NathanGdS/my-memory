@@ -321,8 +321,10 @@ def collect_telemetry(
     note_mtimes: list[float] = []
     profile_mtimes: list[float] = []
 
-    by_tier: dict[str, int] = {"profile": 0, "long": 0, "short": 0, "archive": 0}
+    by_tier: dict[str, int] = {"profile": 0, "tech": 0, "long": 0, "short": 0, "archive": 0}
     by_kind: dict[str, int] = {}
+    frictions_by_category: dict[str, int] = {}
+    friction_items: list[dict[str, Any]] = []
     total_hits = 0
     promotion_candidates_count = 0
     expiring_soon_count = 0
@@ -381,6 +383,11 @@ def collect_telemetry(
                 "days_until_expiry": days_until_expiry,
                 "hits": note.hits,
                 "pinned": note.pinned,
+                "category": note.category,
+                "prevention": sanitize_secrets(note.prevention) if note.prevention else None,
+                "recurrence": note.recurrence,
+                "stack": note.stack,
+                "seen_in_projects": note.seen_in_projects,
                 "promotion_ready": is_promo,
                 "modified_at": _iso_from_ts(mtime),
                 "modified_ts": mtime,
@@ -388,7 +395,25 @@ def collect_telemetry(
             }
         )
 
-        if note.tier != "profile":
+        if note.kind == "friction" and note.tier != "archive":
+            cat_key = note.category or "other"
+            frictions_by_category[cat_key] = frictions_by_category.get(cat_key, 0) + 1
+            friction_items.append(
+                {
+                    "path": note.path,
+                    "title": note.title,
+                    "tier": note.tier,
+                    "category": cat_key,
+                    "prevention": sanitize_secrets(note.prevention or note.title),
+                    "recurrence": max(1, int(note.recurrence or 1)),
+                    "project": note.project,
+                    "stack": note.stack,
+                    "seen_in_projects": note.seen_in_projects,
+                    "last_accessed": note.last_accessed,
+                }
+            )
+
+        if note.tier not in ("profile", "tech"):
             pname = note.project or DEFAULT_PROJECT
             pinfo = proj_acc.setdefault(
                 pname,
@@ -454,6 +479,7 @@ def collect_telemetry(
 
     projects_payload.sort(key=lambda p: (-p["note_count"], -p["last_activity_ts"], p["name"]))
     notes_payload.sort(key=lambda n: (-n["modified_ts"], n["path"]))
+    friction_items.sort(key=lambda f: (-f["recurrence"], f["category"], f["path"]))
     for p in projects_payload:
         p.pop("last_activity_ts", None)
     for n in notes_payload:
@@ -475,6 +501,14 @@ def collect_telemetry(
             "open_handoffs_count": open_handoffs_count,
             "promotion_candidates_count": promotion_candidates_count,
             "expiring_soon_count": expiring_soon_count,
+            "frictions_count": len(friction_items),
+        },
+        "frictions": {
+            "total": len(friction_items),
+            "recurrent_count": sum(1 for f in friction_items if f["recurrence"] >= 2),
+            "promoted_count": sum(1 for f in friction_items if f["tier"] == "profile" and len(f["seen_in_projects"]) >= 2),
+            "by_category": frictions_by_category,
+            "items": friction_items,
         },
         "sync_matrix": {
             "index": _collect_index_sync(vault_resolved, note_mtimes),
@@ -901,6 +935,15 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
       </div>
     </section>
 
+    <!-- 2b. FRUSTRATIONS & GUARDRAILS -->
+    <section>
+      <div class="sec-head">
+        <h2>Frustrations &amp; Guardrails</h2>
+        <span id="frictionsSub"></span>
+      </div>
+      <div class="table-wrap" id="frictionsWrap"></div>
+    </section>
+
     <!-- 3. PROJECTS & HANDOFFS -->
     <section>
       <div class="sec-head">
@@ -923,6 +966,7 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
         </select>
         <button class="pill-btn active" data-tier="">All Tiers</button>
         <button class="pill-btn" data-tier="profile">profile</button>
+        <button class="pill-btn" data-tier="tech">tech</button>
         <button class="pill-btn" data-tier="long">long</button>
         <button class="pill-btn" data-tier="short">short</button>
         <button class="pill-btn" data-tier="archive">archive</button>
@@ -971,7 +1015,7 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
     }
 
     function tierBadge(tier) {
-      const map = { profile: 'b-cyan', long: 'b-ok', short: 'b-warn', archive: 'b-muted' };
+      const map = { profile: 'b-cyan', tech: 'b-violet', long: 'b-info', short: 'b-warn', archive: 'b-muted' };
       return `<span class="badge ${map[tier] || 'b-info'}">${esc(tier)}</span>`;
     }
 
@@ -989,6 +1033,7 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
 
       const total = Math.max(1, s.total_notes);
       const pPct = ((s.by_tier.profile || 0) / total * 100).toFixed(1);
+      const tPct = ((s.by_tier.tech || 0) / total * 100).toFixed(1);
       const lPct = ((s.by_tier.long || 0) / total * 100).toFixed(1);
       const sPct = ((s.by_tier.short || 0) / total * 100).toFixed(1);
       const aPct = ((s.by_tier.archive || 0) / total * 100).toFixed(1);
@@ -1004,11 +1049,12 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
           <div class="kpi-val">${s.total_notes}</div>
           <div class="tier-bar">
             <div style="width:${pPct}%;background:var(--cyan)" title="profile: ${s.by_tier.profile || 0}"></div>
-            <div style="width:${lPct}%;background:var(--emerald)" title="long: ${s.by_tier.long || 0}"></div>
+            <div style="width:${tPct}%;background:var(--violet)" title="tech: ${s.by_tier.tech || 0}"></div>
+            <div style="width:${lPct}%;background:var(--blue)" title="long: ${s.by_tier.long || 0}"></div>
             <div style="width:${sPct}%;background:var(--amber)" title="short: ${s.by_tier.short || 0}"></div>
             <div style="width:${aPct}%;background:var(--text-2)" title="archive: ${s.by_tier.archive || 0}"></div>
           </div>
-          <div class="kpi-sub">profile ${s.by_tier.profile || 0} &bull; long ${s.by_tier.long || 0} &bull; short ${s.by_tier.short || 0} &bull; archive ${s.by_tier.archive || 0}</div>
+          <div class="kpi-sub">profile ${s.by_tier.profile || 0} &bull; tech ${s.by_tier.tech || 0} &bull; long ${s.by_tier.long || 0} &bull; short ${s.by_tier.short || 0} &bull; archive ${s.by_tier.archive || 0}</div>
         </div>
         <div class="card">
           <div class="kpi-label">By Note Kind</div>
@@ -1209,6 +1255,50 @@ _DASHBOARD_HTML_TEMPLATE = """<!DOCTYPE html>
           </table>
         `
         : '<div style="padding:18px;color:var(--text-2);">No projects found in vault yet.</div>';
+
+      // Populate Frustrations & Guardrails
+      const fr = DATA.frictions || { total: 0, recurrent_count: 0, promoted_count: 0, by_category: {}, items: [] };
+      const catSummary = Object.entries(fr.by_category || {})
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(' · ');
+      document.getElementById('frictionsSub').textContent = fr.total
+        ? `${fr.total} guardrail(s) • ${fr.recurrent_count} recurrent • ${catSummary}`
+        : 'No frustrations recorded yet';
+      document.getElementById('frictionsWrap').innerHTML = fr.items && fr.items.length
+        ? `
+          <table>
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th>Prevention Rule</th>
+                <th>Scope</th>
+                <th>Recurrence</th>
+                <th>Last Seen</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${fr.items.slice(0, 40).map(f => {
+                const scopeLabel = f.tier === 'tech'
+                  ? 'tech/' + ((f.stack && f.stack[0]) || 'general')
+                  : (f.tier === 'profile' ? 'global' : (f.project || '_general'));
+                const recBadge = f.recurrence >= 2
+                  ? `<span class="badge b-warn">x${f.recurrence}</span>`
+                  : `<span class="badge b-muted">x1</span>`;
+                return `
+                  <tr>
+                    <td><span class="badge b-violet">${esc(f.category)}</span></td>
+                    <td><strong>${esc(f.prevention)}</strong></td>
+                    <td class="mono" style="font-size:0.78rem">${esc(scopeLabel)}</td>
+                    <td>${recBadge}</td>
+                    <td class="mono" style="font-size:0.76rem">${esc(f.last_accessed || '—')}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        `
+        : '<div style="padding:18px;color:var(--text-2);font-size:0.86rem;">No frustrations recorded yet. Agents will populate guardrails automatically via <code>memory_record_friction</code>.</div>';
 
       // Populate Project Select preserving activeProject
       const sel = document.getElementById('projectSelect');

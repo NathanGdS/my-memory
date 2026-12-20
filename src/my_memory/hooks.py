@@ -19,6 +19,12 @@ from my_memory.vault import init_vault, list_note_files
 
 HOOK_TRIGGER_REMINDER = (
     "\n## Mandatory Memory Triggers (`my-memory`)\n"
+    "- Write all persisted memory notes, friction guardrails, and prevention rules in **concise English** to save tokens.\n"
+    "- **Frustration Learning:** If the user shows frustration, impatience, rejects an output, repeats a correction, "
+    "or points out an omission, wasted work, unwanted autonomous action, or bad style: fix the issue first, then "
+    "**IMMEDIATELY** call `memory_record_friction(title, category, what_happened, root_cause, prevention, "
+    "scope=\"auto\", project=..., stack=...)` (`category` in `planning|execution|autonomy|workflow|tooling|tech|"
+    "communication|design|other`) without asking a questionnaire, and append 1 discreet line using the returned `notice`.\n"
     "- If the user states a standing preference, workflow habit, correction, or says "
     "\"always do X\" / \"never do Y\" / \"remember that...\", **IMMEDIATELY** call `memory_save`:\n"
     "  - Global preference across projects -> `tier=\"profile\"`, `kind=\"rule\"`, `pinned=True`\n"
@@ -28,7 +34,7 @@ HOOK_TRIGGER_REMINDER = (
     "- After finishing a meaningful feature/fix or pausing unfinished work, call "
     "`memory_handoff(project, action=\"write\", summary=..., next_steps=..., from_agent=...)` "
     "so another agent can resume immediately.\n"
-    "- Always persist durable rules via `my-memory` (`memory_save`) so Claude Code, Codex, and Antigravity share them.\n"
+    "- Always persist durable rules via `my-memory` (`memory_save` / `memory_record_friction`) so Claude Code, Codex, and Antigravity share them.\n"
 )
 
 # Minimum interval (seconds) between automatic index-only consolidations on repeated Stop hooks

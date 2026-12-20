@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS notes (
     hits          INTEGER DEFAULT 0,
     pinned        INTEGER DEFAULT 0,
     supersedes    TEXT,
+    category      TEXT,
+    recurrence    INTEGER DEFAULT 0,
+    prevention    TEXT DEFAULT '',
+    stack         TEXT DEFAULT '',
     body          TEXT NOT NULL
 );
 
@@ -85,6 +89,21 @@ class SearchHit:
     snippet: str
 
 
+_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("category", "TEXT"),
+    ("recurrence", "INTEGER DEFAULT 0"),
+    ("prevention", "TEXT DEFAULT ''"),
+    ("stack", "TEXT DEFAULT ''"),
+)
+
+
+def _ensure_schema_columns(conn: sqlite3.Connection) -> None:
+    existing = {str(row["name"]) for row in conn.execute("PRAGMA table_info(notes);").fetchall()}
+    for col_name, col_def in _MIGRATION_COLUMNS:
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE notes ADD COLUMN {col_name} {col_def};")
+
+
 def connect_index(vault_dir: Path) -> sqlite3.Connection:
     """Open (and initialize schema for) the SQLite FTS5 index in WAL mode."""
     db_file = index_db_path(vault_dir)
@@ -95,17 +114,20 @@ def connect_index(vault_dir: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous = NORMAL;")
     conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};")
     conn.executescript(_SCHEMA_SQL)
+    _ensure_schema_columns(conn)
     return conn
 
 
 def _upsert_note_conn(conn: sqlite3.Connection, note: Note) -> None:
     tags_str = " ".join(note.tags)
+    stack_str = " ".join(note.stack)
     conn.execute(
         """
         INSERT INTO notes (
             path, id, title, tier, kind, project, tags,
-            created_at, last_accessed, expires_at, hits, pinned, supersedes, body
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            created_at, last_accessed, expires_at, hits, pinned, supersedes,
+            category, recurrence, prevention, stack, body
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET
             id = excluded.id,
             title = excluded.title,
@@ -119,6 +141,10 @@ def _upsert_note_conn(conn: sqlite3.Connection, note: Note) -> None:
             hits = excluded.hits,
             pinned = excluded.pinned,
             supersedes = excluded.supersedes,
+            category = excluded.category,
+            recurrence = excluded.recurrence,
+            prevention = excluded.prevention,
+            stack = excluded.stack,
             body = excluded.body
         """,
         (
@@ -135,6 +161,10 @@ def _upsert_note_conn(conn: sqlite3.Connection, note: Note) -> None:
             int(note.hits),
             1 if note.pinned else 0,
             note.supersedes,
+            note.category,
+            int(note.recurrence),
+            note.prevention or "",
+            stack_str,
             note.body,
         ),
     )
@@ -146,6 +176,16 @@ def upsert_note(vault_dir: Path, note: Note) -> None:
     try:
         with conn:
             _upsert_note_conn(conn, note)
+    finally:
+        conn.close()
+
+
+def delete_note(vault_dir: Path, rel_path: str) -> None:
+    """Remove a note from the SQLite FTS5 index by its vault-relative path."""
+    conn = connect_index(vault_dir)
+    try:
+        with conn:
+            conn.execute("DELETE FROM notes WHERE path = ?;", (rel_path,))
     finally:
         conn.close()
 
@@ -200,7 +240,7 @@ def _run_fts_query(
 
     if project:
         proj_slug = slugify(project, max_len=48)
-        where_clauses.append("(n.project = ? OR n.tier = 'profile')")
+        where_clauses.append("(n.project = ? OR n.tier IN ('profile', 'tech'))")
         params.append(proj_slug)
 
     if tier:

@@ -1,4 +1,4 @@
-"""MCP stdio server exposing the 6 local memory tools for Claude Code, Antigravity, and Codex."""
+"""MCP stdio server exposing the 7 local memory tools for Claude Code, Antigravity, and Codex."""
 
 from __future__ import annotations
 
@@ -12,8 +12,9 @@ except ModuleNotFoundError:  # pragma: no cover - compatibility with mcp 1.x
     from mcp.server.fastmcp import FastMCP as _MCPServer
 
 from my_memory.briefing import DEFAULT_BRIEFING_MAX_CHARS, build_briefing
-from my_memory.config import DEFAULT_TTL_DAYS, resolve_vault_dir
+from my_memory.config import DEFAULT_TTL_DAYS, FRICTION_CATEGORIES, resolve_vault_dir
 from my_memory.consolidate import consolidate_vault
+from my_memory.frictions import record_friction
 from my_memory.handoff import claim_handoff, read_handoff, write_handoff
 from my_memory.index import search_notes, upsert_note
 from my_memory.vault import create_note, init_vault, read_note
@@ -26,21 +27,30 @@ def _ensure_vault(vault_dir: Path) -> Path:
 
 
 def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
-    """Create and configure the MCP server with all 6 my-memory tools."""
+    """Create and configure the MCP server with all 7 my-memory tools."""
     mcp = _MCPServer(
         "my-memory",
         instructions=(
             "Shared local memory across Claude Code, Codex, and Antigravity (Markdown + Git + SQLite FTS5).\n"
+            "Write all memory notes, guardrails, prevention rules, and handoffs in concise English to save tokens.\n"
             "MANDATORY TRIGGERS — call these tools proactively WITHOUT waiting to be asked:\n"
-            "1. IMMEDIATE RULE/PREFERENCE SAVE: Whenever the user states a standing preference, workflow habit, "
-            "correction, or says 'always do X', 'never do Y', or 'remember that...', IMMEDIATELY call memory_save:\n"
+            "1. FRUSTRATION LEARNING (HIGHEST PRIORITY): Whenever the user expresses frustration, impatience, "
+            "rejects an output, repeats a correction, or points out an omission, wasted work, unwanted autonomous "
+            "action, or wrong style:\n"
+            "   - First resolve the immediate issue.\n"
+            "   - Immediately call memory_record_friction(title, category, what_happened, root_cause, prevention, "
+            "scope='auto', project=..., stack=...) in concise English without asking a questionnaire.\n"
+            "   - Categories: planning | execution | autonomy | workflow | tooling | tech | communication | design | other.\n"
+            "   - Append one discreet line at the end of your reply using the returned `notice`.\n"
+            "2. IMMEDIATE RULE/PREFERENCE SAVE: Whenever the user states a standing preference, workflow habit, "
+            "or says 'always do X', 'never do Y', or 'remember that...', IMMEDIATELY call memory_save:\n"
             "   - Cross-project / personal rule -> tier='profile', kind='rule', pinned=True\n"
             "   - Project-specific rule or decision -> tier='long', kind='rule' (or 'decision'), project='<repo-name>'\n"
-            "2. GOTCHA / BUG FIX SAVE: When you solve a non-obvious bug or uncover an environment quirk, call "
+            "3. GOTCHA / BUG FIX SAVE: When you solve a non-obvious bug or uncover an environment quirk, call "
             "memory_save(tier='short', kind='gotcha', project='<repo-name>').\n"
-            "3. RECALL: Call memory_briefing(project) at session start (if not already injected) and "
+            "4. RECALL: Call memory_briefing(project) at session start (if not already injected) and "
             "memory_search(query, project) before assuming project context or debugging a recurring issue.\n"
-            "4. CONTINUITY & HANDOFF: After completing a meaningful feature/fix or pausing unfinished work, "
+            "5. CONTINUITY & HANDOFF: After completing a meaningful feature/fix or pausing unfinished work, "
             "call memory_handoff(project, action='write', summary=..., next_steps=..., from_agent=...) so any "
             "other agent can immediately resume with full context.\n"
             "Always persist durable rules in my-memory rather than agent-isolated local memory."
@@ -149,6 +159,33 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
     ) -> str:
         """Promote hot short/ notes to long/ or profile/, archive expired notes, regenerate index.md, and git commit."""
         res = consolidate_vault(_vault(), project=project, dry_run=dry_run)
+        return json.dumps(asdict(res), ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def memory_record_friction(
+        title: str,
+        category: str,
+        what_happened: str,
+        root_cause: str,
+        prevention: str,
+        scope: str = "auto",
+        project: str | None = None,
+        stack: list[str] | None = None,
+        tags: list[str] | None = None,
+    ) -> str:
+        f"""Record a structured user frustration in concise English to prevent recurrence. Valid categories: {', '.join(FRICTION_CATEGORIES)}. Automatically routes by category (autonomy/communication/tooling -> global profile; tech -> stack-scoped; others -> project), detects recurrence, and promotes cross-project frictions to global."""
+        res = record_friction(
+            _vault(),
+            title=title,
+            category=category,
+            what_happened=what_happened,
+            root_cause=root_cause,
+            prevention=prevention,
+            scope=scope,
+            project=project,
+            stack=stack,
+            tags=tags,
+        )
         return json.dumps(asdict(res), ensure_ascii=False, indent=2)
 
     return mcp

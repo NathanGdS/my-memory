@@ -12,7 +12,14 @@ from my_memory import __version__
 from my_memory.agents import SUPPORTED_AGENTS, setup_agents
 from my_memory.bootstrap import DEFAULT_BOOTSTRAP_DAYS, BootstrapResult, bootstrap_vault
 from my_memory.briefing import DEFAULT_BRIEFING_MAX_CHARS, build_briefing
-from my_memory.config import DEFAULT_TTL_DAYS, VALID_KINDS, VALID_TIERS, resolve_vault_dir
+from my_memory.config import (
+    DEFAULT_TTL_DAYS,
+    FRICTION_CATEGORIES,
+    VALID_FRICTION_SCOPES,
+    VALID_KINDS,
+    VALID_TIERS,
+    resolve_vault_dir,
+)
 from my_memory.consolidate import consolidate_vault
 from my_memory.dashboard import (
     create_dashboard_server,
@@ -20,6 +27,7 @@ from my_memory.dashboard import (
     perform_dashboard_sync,
     write_dashboard_html,
 )
+from my_memory.frictions import list_frictions, record_friction
 from my_memory.handoff import claim_handoff, read_handoff, write_handoff
 from my_memory.hooks import format_session_start_output, parse_hook_stdin, run_session_end_hook
 from my_memory.index import reindex_vault, search_notes, upsert_note
@@ -402,6 +410,73 @@ def _cmd_dashboard(args: argparse.Namespace, vault_dir: Path) -> int:
     return 0
 
 
+def _cmd_friction_add(args: argparse.Namespace, vault_dir: Path) -> int:
+    tags: list[str] = []
+    if args.tags:
+        for item in args.tags:
+            tags.extend(t.strip() for t in item.split(",") if t.strip())
+    stack: list[str] = []
+    if args.stack:
+        for item in args.stack:
+            stack.extend(s.strip() for s in item.split(",") if s.strip())
+
+    res = record_friction(
+        vault_dir,
+        title=args.title,
+        category=args.category,
+        what_happened=args.what,
+        root_cause=args.cause,
+        prevention=args.prevention,
+        scope=args.scope,
+        project=args.project,
+        stack=stack,
+        tags=tags,
+    )
+    if args.json:
+        print(json.dumps(asdict(res), ensure_ascii=False, indent=2))
+        return 0
+    print(f"{res.notice} ({res.path})")
+    return 0
+
+
+def _cmd_friction_list(args: argparse.Namespace, vault_dir: Path) -> int:
+    notes = list_frictions(
+        vault_dir,
+        category=args.category,
+        project=args.project,
+        tier=args.tier,
+        include_archive=args.include_archive,
+    )
+    if args.json:
+        payload = [
+            {
+                "path": n.path,
+                "title": n.title,
+                "tier": n.tier,
+                "category": n.category,
+                "recurrence": n.recurrence,
+                "prevention": n.prevention,
+                "project": n.project,
+                "stack": n.stack,
+                "seen_in_projects": n.seen_in_projects,
+                "pinned": n.pinned,
+                "last_accessed": n.last_accessed,
+            }
+            for n in notes
+        ]
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    if not notes:
+        print("No frictions recorded.")
+        return 0
+    for n in notes:
+        cat = n.category or "other"
+        scope_label = f"tech/{n.stack[0]}" if (n.tier == "tech" and n.stack) else (n.project or "global")
+        print(f"- [{cat}] (x{n.recurrence}, {scope_label}) {n.prevention or n.title} [{n.path}]")
+    return 0
+
+
 def _cmd_mcp(args: argparse.Namespace, vault_dir: Path) -> int:
     from my_memory.mcp_server import run_stdio_server
 
@@ -599,6 +674,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_dash.add_argument("--no-open", action="store_true", help="Do not open the dashboard in a browser tab")
     p_dash.add_argument("--sync-first", action="store_true", help="Run a sync/consolidate pass before opening")
     p_dash.set_defaults(func=_cmd_dashboard)
+
+    # friction
+    p_fric = sub.add_parser("friction", help="Record and inspect structured user frustrations and guardrails")
+    fric_sub = p_fric.add_subparsers(dest="friction_command", required=True)
+
+    p_f_add = fric_sub.add_parser("add", parents=[common], help="Record or reinforce a structured frustration")
+    p_f_add.add_argument("title", help="Short English title for the frustration")
+    p_f_add.add_argument("--category", required=True, choices=FRICTION_CATEGORIES, help="Frustration origin category")
+    p_f_add.add_argument("--what", required=True, help="What happened that caused frustration")
+    p_f_add.add_argument("--cause", required=True, help="Root cause diagnosis")
+    p_f_add.add_argument("--prevention", required=True, help="Actionable prevention rule for future sessions")
+    p_f_add.add_argument("--scope", default="auto", choices=VALID_FRICTION_SCOPES, help="Routing scope (default: auto)")
+    p_f_add.add_argument("--project", default=None, help="Active project name")
+    p_f_add.add_argument("--stack", action="append", default=[], help="Comma-separated tech stack tokens")
+    p_f_add.add_argument("--tags", action="append", default=[], help="Comma-separated extra tags")
+    p_f_add.set_defaults(func=_cmd_friction_add)
+
+    p_f_list = fric_sub.add_parser("list", parents=[common], help="List recorded frustrations sorted by recurrence")
+    p_f_list.add_argument("--category", default=None, choices=FRICTION_CATEGORIES, help="Filter by category")
+    p_f_list.add_argument("--project", default=None, help="Filter by project")
+    p_f_list.add_argument("--tier", default=None, choices=VALID_TIERS, help="Filter by tier")
+    p_f_list.add_argument("--include-archive", action="store_true", help="Include archived frictions")
+    p_f_list.set_defaults(func=_cmd_friction_list)
 
     # mcp
     p_mcp = sub.add_parser("mcp", parents=[common], help="Start the stdio MCP server")

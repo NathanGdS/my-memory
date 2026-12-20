@@ -85,7 +85,7 @@ def test_mcp_stdio_end_to_end_all_six_tools(tmp_path: Path) -> None:
             async with ClientSession(read_stream, write_stream) as session:
                 await session.initialize()
 
-                # 1. Verify all 6 tools are registered
+                # 1. Verify all 7 tools are registered
                 tools_resp = await session.list_tools()
                 tool_names = {t.name for t in tools_resp.tools}
                 assert tool_names == {
@@ -95,6 +95,7 @@ def test_mcp_stdio_end_to_end_all_six_tools(tmp_path: Path) -> None:
                     "memory_read",
                     "memory_handoff",
                     "memory_consolidate",
+                    "memory_record_friction",
                 }
 
                 # 2. memory_save
@@ -171,5 +172,23 @@ def test_mcp_stdio_end_to_end_all_six_tools(tmp_path: Path) -> None:
                 cons_data = json.loads(cons_res.content[0].text)
                 assert len(cons_data["promoted_to_long"]) == 1
                 assert cons_data["promoted_to_long"][0]["new_path"] == "projects/mcp-proj/long/gotchas/regra-mcp-stdio.md"
+
+                # 8. memory_record_friction over real stdio
+                fric_res = await session.call_tool(
+                    "memory_record_friction",
+                    {
+                        "title": "Never log to stdout in MCP server",
+                        "category": "tech",
+                        "what_happened": "Printed debug line to stdout and broke JSON-RPC.",
+                        "root_cause": "Used print() instead of stderr.",
+                        "prevention": "Never write debug output to stdout in MCP stdio servers.",
+                        "project": "mcp-proj",
+                        "stack": ["mcp", "python"],
+                    },
+                )
+                fric_data = json.loads(fric_res.content[0].text)
+                assert fric_data["action"] == "created"
+                assert fric_data["tier"] == "tech"
+                assert fric_data["path"].startswith("tech/mcp/")
 
     asyncio.run(_run())

@@ -16,6 +16,15 @@ _BLOCK_RE = re.compile(
 )
 
 _AGENT_MEMORY_RULE = (
+    "- **Language for Memory Persistence:** Write all persisted memory notes, guardrails, prevention rules, and handoffs "
+    "in **concise English** to save tokens and maximize LLM recall accuracy.\n"
+    "- **Automatic Frustration Learning (`memory_record_friction`):** Whenever the user shows frustration, impatience, "
+    "rejects output, repeats a correction, or flags an omission, wasted work, unwanted autonomous action, or poor style:\n"
+    "  1. Fix the immediate issue first.\n"
+    "  2. Immediately call `memory_record_friction(title, category, what_happened, root_cause, prevention, "
+    "scope=\"auto\", project=..., stack=...)` using one of `planning | execution | autonomy | workflow | tooling | "
+    "tech | communication | design | other`, without interrupting the user with a questionnaire.\n"
+    "  3. Add one discreet line at the end of your reply using the returned `notice`.\n"
     "- **Immediate Save on Preferences / Rules (`always` / `never` / corrections):** Whenever the user states a "
     "standing preference, workflow rule, correction, or says \"always do X\", \"never do Y\", or \"remember that...\", "
     "**IMMEDIATELY** call `memory_save` in the same turn without waiting to be asked:\n"
@@ -28,8 +37,8 @@ _AGENT_MEMORY_RULE = (
     "can resume immediately with full context.\n"
     "- **Recall Before Guessing:** Call `memory_briefing(project)` at session start (if not already injected by hook) "
     "and `memory_search(query, project)` before assuming project context or debugging a recurring error.\n"
-    "- **Shared Source of Truth:** Always persist durable rules in `my-memory` (`memory_save`) rather than "
-    "agent-isolated local memory so Claude Code, Codex, and Antigravity stay synchronized."
+    "- **Shared Source of Truth:** Always persist durable rules in `my-memory` (`memory_save` / `memory_record_friction`) "
+    "rather than agent-isolated local memory so Claude Code, Codex, and Antigravity stay synchronized."
 )
 
 
@@ -76,11 +85,34 @@ def render_profile_block(vault_dir: Path, *, existing_outside: str = "") -> str:
         profile_files = [
             p for p in list_note_files(vault_resolved) if p.relative_to(vault_resolved).parts[0] == "profile"
         ]
+        guardrail_notes = []
+        regular_notes = []
         for fpath in sorted(profile_files):
             rel_posix = fpath.relative_to(vault_resolved).as_posix()
             note = parse_markdown_note(fpath.read_text(encoding="utf-8"), rel_posix)
             if is_placeholder_profile_note(note):
                 continue
+            if note.kind == "friction":
+                guardrail_notes.append(note)
+            else:
+                regular_notes.append(note)
+
+        if guardrail_notes:
+            guardrail_notes.sort(key=lambda n: (-int(n.recurrence or 1), n.path))
+            g_bullets: list[str] = []
+            for gn in guardrail_notes:
+                prev = (gn.prevention or gn.title).strip()
+                if _is_already_present_outside(prev, existing_outside):
+                    continue
+                cat = gn.category or "other"
+                rec = f" (x{gn.recurrence})" if gn.recurrence and gn.recurrence > 1 else ""
+                g_bullets.append(f"- [{cat}]{rec} {prev}")
+            if g_bullets:
+                lines.append("### Guardrails (Past Frustrations)")
+                lines.extend(g_bullets)
+                lines.append("")
+
+        for note in regular_notes:
             body_lines = note.body.strip().splitlines()
             if body_lines and body_lines[0].lstrip().startswith("# "):
                 body_lines = body_lines[1:]

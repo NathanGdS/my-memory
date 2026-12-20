@@ -158,9 +158,21 @@ def init_vault(vault_dir: Path, *, git_init: bool = True) -> dict[str, object]:
     }
 
 
-def _target_directory(vault_dir: Path, tier: str, project: str | None, kind: str) -> Path:
+def _target_directory(
+    vault_dir: Path,
+    tier: str,
+    project: str | None,
+    kind: str,
+    *,
+    stack_bucket: str | None = None,
+) -> Path:
     if tier == "profile":
+        if kind == "friction":
+            return vault_dir / "profile" / "frictions"
         return vault_dir / "profile"
+    if tier == "tech":
+        bucket = slugify(stack_bucket or "general", max_len=32)
+        return vault_dir / "tech" / bucket
     proj_slug = slugify(project or DEFAULT_PROJECT, max_len=48)
     proj_dir = vault_dir / "projects" / proj_slug
     if tier == "short":
@@ -172,6 +184,8 @@ def _target_directory(vault_dir: Path, tier: str, project: str | None, kind: str
             return proj_dir / "long" / "decisions"
         if kind == "gotcha":
             return proj_dir / "long" / "gotchas"
+        if kind == "friction":
+            return proj_dir / "long" / "frictions"
         return proj_dir / "long"
     raise ValueError(f"Unsupported tier: {tier}")
 
@@ -197,6 +211,11 @@ def create_note(
     ttl_days: int = DEFAULT_TTL_DAYS,
     pinned: bool = False,
     supersedes: str | None = None,
+    category: str | None = None,
+    prevention: str | None = None,
+    recurrence: int = 0,
+    stack: list[str] | None = None,
+    seen_in_projects: list[str] | None = None,
     today: dt.date | None = None,
 ) -> Note:
     """Create and persist a new Markdown note inside the vault."""
@@ -208,18 +227,24 @@ def create_note(
     ref_date = today or dt.date.today()
     date_str = ref_date.isoformat()
 
+    clean_stack = list(dict.fromkeys(s.strip().lower() for s in (stack or []) if s.strip()))
+    clean_seen = list(dict.fromkeys(slugify(p, max_len=48) for p in (seen_in_projects or []) if p.strip()))
+
     proj_norm: str | None
     if tier_norm == "profile":
         proj_norm = None
         pinned = True
+    elif tier_norm == "tech":
+        proj_norm = None
     else:
         proj_norm = slugify(project or DEFAULT_PROJECT, max_len=48)
 
-    target_dir = _target_directory(vault_dir, tier_norm, proj_norm, kind_norm)
+    stack_bucket = clean_stack[0] if clean_stack else None
+    target_dir = _target_directory(vault_dir, tier_norm, proj_norm, kind_norm, stack_bucket=stack_bucket)
     target_dir.mkdir(parents=True, exist_ok=True)
 
     title_slug = slugify(title)
-    base_stem = title_slug if tier_norm in ("profile", "long") else f"{date_str}-{title_slug}"
+    base_stem = title_slug if tier_norm in ("profile", "long", "tech") else f"{date_str}-{title_slug}"
     file_path = _unique_note_path(target_dir, base_stem)
     rel_posix = file_path.relative_to(vault_dir.resolve()).as_posix()
 
@@ -243,6 +268,11 @@ def create_note(
         hits=0,
         pinned=pinned,
         supersedes=supersedes,
+        category=category.strip().lower() if category else None,
+        prevention=prevention.strip() if prevention else None,
+        recurrence=int(recurrence) if recurrence else (1 if kind_norm == "friction" else 0),
+        stack=clean_stack,
+        seen_in_projects=clean_seen,
         body=body.strip(),
     )
     file_path.write_text(note.to_markdown(), encoding="utf-8")

@@ -81,6 +81,7 @@ def regenerate_index_md(vault_dir: Path, *, today: dt.date | None = None) -> Pat
     files = list_note_files(vault_resolved)
 
     profile_notes: list[Note] = []
+    tech_notes: list[Note] = []
     projects: dict[str, dict[str, list[Note]]] = {}
 
     for fpath in files:
@@ -88,6 +89,8 @@ def regenerate_index_md(vault_dir: Path, *, today: dt.date | None = None) -> Pat
         note = parse_markdown_note(fpath.read_text(encoding="utf-8"), rel_posix)
         if note.tier == "profile":
             profile_notes.append(note)
+        elif note.tier == "tech":
+            tech_notes.append(note)
         else:
             proj = note.project or DEFAULT_PROJECT
             buckets = projects.setdefault(proj, {"long": [], "short": [], "archive": []})
@@ -111,9 +114,16 @@ def regenerate_index_md(vault_dir: Path, *, today: dt.date | None = None) -> Pat
     if profile_notes:
         for n in sorted(profile_notes, key=lambda x: x.path):
             tags = f" `{' '.join('#' + t for t in n.tags)}`" if n.tags else ""
-            lines.append(f"- [{n.title}]({n.path}){tags}")
+            meta_bits = f" (`{n.category}`, x{n.recurrence})" if n.kind == "friction" else ""
+            lines.append(f"- [{n.title}]({n.path}){meta_bits}{tags}")
     else:
         lines.append("_No profile notes yet._")
+
+    if tech_notes:
+        lines.extend(["", "## Tech Guardrails", ""])
+        for n in sorted(tech_notes, key=lambda x: (-int(x.recurrence or 1), x.path)):
+            stack_str = ", ".join(n.stack) if n.stack else "general"
+            lines.append(f"- [{n.title}]({n.path}) (`tech/{stack_str}`, x{max(1, n.recurrence)})")
 
     lines.extend(["", "## Projects", ""])
     if not projects:

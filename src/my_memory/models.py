@@ -24,8 +24,8 @@ class Note:
     path: str  # POSIX relative path inside the vault
     id: str
     title: str
-    tier: str  # profile | short | long | archive
-    kind: str  # note | session | decision | gotcha | rule | profile
+    tier: str  # profile | tech | short | long | archive
+    kind: str  # note | session | decision | gotcha | rule | profile | friction
     project: str | None = None
     tags: list[str] = field(default_factory=list)
     created_at: str = ""
@@ -34,6 +34,11 @@ class Note:
     hits: int = 0
     pinned: bool = False
     supersedes: str | None = None
+    category: str | None = None
+    prevention: str | None = None
+    recurrence: int = 0
+    stack: list[str] = field(default_factory=list)
+    seen_in_projects: list[str] = field(default_factory=list)
     body: str = ""
 
     def to_markdown(self) -> str:
@@ -45,6 +50,16 @@ class Note:
         }
         if self.project:
             meta["project"] = self.project
+        if self.category:
+            meta["category"] = self.category
+        if self.prevention:
+            meta["prevention"] = self.prevention
+        if self.recurrence or self.kind == "friction":
+            meta["recurrence"] = int(self.recurrence or 1)
+        if self.stack or self.kind == "friction":
+            meta["stack"] = list(self.stack)
+        if self.seen_in_projects or self.kind == "friction":
+            meta["seen_in_projects"] = list(self.seen_in_projects)
         meta["tags"] = list(self.tags)
         meta["created_at"] = self.created_at
         meta["last_accessed"] = self.last_accessed
@@ -137,6 +152,8 @@ def infer_location_metadata(rel_posix: str) -> tuple[str, str | None]:
         return "short", DEFAULT_PROJECT
     if parts[0] == "profile":
         return "profile", None
+    if parts[0] == "tech":
+        return "tech", None
     if parts[0] == "projects" and len(parts) >= 3:
         project = parts[1]
         bucket = parts[2]
@@ -167,7 +184,7 @@ def parse_markdown_note(raw_text: str, rel_posix: str) -> Note:
     project = meta.get("project")
     if project is not None:
         project = str(project).strip() or None
-    elif tier != "profile":
+    elif tier not in ("profile", "tech"):
         project = inferred_project
 
     stem = Path(rel_posix).stem
@@ -183,10 +200,10 @@ def parse_markdown_note(raw_text: str, rel_posix: str) -> Note:
     last_accessed = _coerce_date_str(meta.get("last_accessed"), fallback=created_at) or created_at
     pinned = bool(meta.get("pinned", tier == "profile"))
     expires_at = _coerce_date_str(meta.get("expires_at"), fallback=None)
-    if tier in ("long", "profile") or pinned:
+    if tier in ("long", "profile", "tech") or pinned:
         expires_at = None
 
-    default_kind = "profile" if tier == "profile" else "note"
+    default_kind = "profile" if tier == "profile" else ("friction" if tier == "tech" else "note")
     kind = str(meta.get("kind") or default_kind).strip().lower()
 
     try:
@@ -197,6 +214,20 @@ def parse_markdown_note(raw_text: str, rel_posix: str) -> Note:
     supersedes = meta.get("supersedes")
     if supersedes is not None:
         supersedes = str(supersedes).strip() or None
+
+    raw_cat = meta.get("category")
+    category = str(raw_cat).strip().lower() or None if raw_cat is not None else None
+
+    raw_prev = meta.get("prevention")
+    prevention = str(raw_prev).strip() or None if raw_prev is not None else None
+
+    try:
+        recurrence = int(meta.get("recurrence", 1 if kind == "friction" else 0) or 0)
+    except (TypeError, ValueError):
+        recurrence = 1 if kind == "friction" else 0
+
+    stack = [t.lower() for t in _coerce_tags(meta.get("stack"))]
+    seen_in_projects = [slugify(p, max_len=48) for p in _coerce_tags(meta.get("seen_in_projects"))]
 
     note_id = str(meta.get("id") or stem).strip()
     tags = _coerce_tags(meta.get("tags"))
@@ -215,5 +246,10 @@ def parse_markdown_note(raw_text: str, rel_posix: str) -> Note:
         hits=hits,
         pinned=pinned,
         supersedes=supersedes,
+        category=category,
+        prevention=prevention,
+        recurrence=recurrence,
+        stack=stack,
+        seen_in_projects=seen_in_projects,
         body=body,
     )

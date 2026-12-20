@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from my_memory.index import upsert_note
 from my_memory.models import Note, add_days_iso, parse_markdown_note, slugify
 
 _REPO_LINE_RE = re.compile(r"(?im)^\s*(?:-\s*)?\*\*Repo(?:\s+Path)?:\*\*\s*`?([^`\r\n]+)`?")
+_STACK_LINE_RE = re.compile(r"(?im)^\s*(?:-\s*)?\*\*Stack:\*\*\s*(.+)$")
+_STACK_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9+#.-]*")
 _TOML_DESC_RE = re.compile(r'(?m)^\s*description\s*=\s*"([^"\r\n]+)"')
 _GIT_TIMEOUT_SECONDS = 3
 
@@ -118,6 +121,29 @@ def detect_workspace_metadata(workspace_path: Path) -> dict[str, str]:
     if (ws / "go.mod").is_file():
         stack_items.append("Go")
 
+    if not any("Python" in s for s in stack_items) and (ws / "requirements.txt").is_file():
+        stack_items.append("Python")
+
+    if (
+        (ws / "default.project.json").is_file()
+        or (ws / "wally.toml").is_file()
+        or (ws / "rokit.toml").is_file()
+        or (ws / "aftman.toml").is_file()
+        or any(ws.glob("*.rbxl"))
+        or any(ws.glob("*.rbxlx"))
+    ):
+        stack_items.append("Roblox/Luau")
+
+    if (ws / "ProjectSettings" / "ProjectVersion.txt").is_file() or any(ws.glob("*.csproj")):
+        stack_items.append("Unity/C#")
+
+    if (
+        (ws / "Dockerfile").is_file()
+        or (ws / "docker-compose.yml").is_file()
+        or (ws / "compose.yml").is_file()
+    ):
+        stack_items.append("Docker")
+
     if not description:
         description = _first_readme_summary(ws)
 
@@ -126,6 +152,47 @@ def detect_workspace_metadata(workspace_path: Path) -> dict[str, str]:
         "stack": ", ".join(stack_items) if stack_items else "",
         "description": description,
     }
+
+
+def extract_project_stack_tokens(
+    overview_note: Note | None,
+    *,
+    include_platform: bool = True,
+) -> set[str]:
+    """Extract normalized lowercase technology tokens from a project's overview.md and host OS."""
+    tokens: set[str] = set()
+    if include_platform:
+        if sys.platform == "win32":
+            tokens.update({"windows", "powershell"})
+        elif sys.platform == "darwin":
+            tokens.add("macos")
+        elif sys.platform.startswith("linux"):
+            tokens.add("linux")
+
+    if overview_note is None:
+        return tokens
+
+    for tag in overview_note.tags:
+        tok = slugify(tag, max_len=32)
+        if tok and tok not in ("overview", "project-context", "note"):
+            tokens.add(tok)
+
+    m = _STACK_LINE_RE.search(overview_note.body or "")
+    if m:
+        raw_stack = m.group(1).lower()
+        for piece in re.split(r"[,;/|()]+", raw_stack):
+            cleaned = piece.strip()
+            if not cleaned:
+                continue
+            full_slug = slugify(cleaned, max_len=32)
+            if full_slug and full_slug != "note":
+                tokens.add(full_slug)
+            for word in _STACK_TOKEN_RE.findall(cleaned):
+                w_slug = slugify(word, max_len=32)
+                if len(w_slug) >= 2 and w_slug != "note":
+                    tokens.add(w_slug)
+
+    return tokens
 
 
 def ensure_project_overview(

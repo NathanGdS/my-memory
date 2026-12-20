@@ -16,8 +16,24 @@ REINFORCE_EXTEND_DAYS = 7
 PROMOTE_HITS_THRESHOLD = 3
 SQLITE_BUSY_TIMEOUT_MS = 5000
 
-VALID_TIERS = ("profile", "short", "long", "archive")
-VALID_KINDS = ("note", "session", "decision", "gotcha", "rule", "profile")
+VALID_TIERS = ("profile", "tech", "short", "long", "archive")
+VALID_KINDS = ("note", "session", "decision", "gotcha", "rule", "profile", "friction")
+
+FRICTION_CATEGORIES = (
+    "planning",
+    "execution",
+    "autonomy",
+    "workflow",
+    "tooling",
+    "tech",
+    "communication",
+    "design",
+    "other",
+)
+GLOBAL_DEFAULT_FRICTION_CATEGORIES = frozenset({"autonomy", "communication", "tooling"})
+VALID_FRICTION_SCOPES = ("auto", "global", "project", "tech")
+FRICTION_PROMOTE_PROJECTS_THRESHOLD = 2
+FRICTION_MATCH_SIMILARITY_THRESHOLD = 0.60
 
 
 def resolve_vault_dir(override: str | Path | None = None) -> Path:
