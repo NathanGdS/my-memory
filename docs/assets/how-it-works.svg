@@ -1,0 +1,349 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 790" width="1280" height="790" role="img" aria-labelledby="title desc">
+  <title id="title">How my-memory Works — Architecture and 5-Stage Lifecycle</title>
+  <desc id="desc">Visual architecture diagram of my-memory showing Claude Code, Codex, and Antigravity connected via lifecycle hooks and MCP stdio to a 5-stage memory loop backed by Markdown plus Git and a disposable SQLite FTS5 WAL index.</desc>
+
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070911"/>
+      <stop offset="50%" stop-color="#0b101d"/>
+      <stop offset="100%" stop-color="#090c17"/>
+    </linearGradient>
+
+    <radialGradient id="glow-blue" cx="15%" cy="10%" r="48%">
+      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#60a5fa" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="glow-violet" cx="85%" cy="14%" r="46%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="glow-rose" cx="50%" cy="95%" r="45%">
+      <stop offset="0%" stop-color="#fb7185" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#fb7185" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="brand-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="50%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+
+    <linearGradient id="card-surface" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#141b2e"/>
+      <stop offset="100%" stop-color="#0e1424"/>
+    </linearGradient>
+
+    <linearGradient id="panel-surface" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#111729"/>
+      <stop offset="100%" stop-color="#0c1120"/>
+    </linearGradient>
+
+    <linearGradient id="bus-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.35"/>
+      <stop offset="50%" stop-color="#818cf8" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#fb7185" stop-opacity="0.35"/>
+    </linearGradient>
+
+    <filter id="soft-shadow" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#22d3ee"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+    </marker>
+    <marker id="arrow-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c8db5"/>
+    </marker>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, Helvetica, Arial, sans-serif; }
+    .mono { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .title { font-size: 26px; font-weight: 800; fill: #f4f7ff; letter-spacing: -0.4px; }
+    .subtitle { font-size: 13px; font-weight: 450; fill: #9ba8c7; }
+    .section-kicker { font-size: 10.5px; font-weight: 700; fill: #8fa0c7; letter-spacing: 1.4px; }
+    .card-title { font-size: 14.5px; font-weight: 700; fill: #f1f5ff; }
+    .card-sub { font-size: 11.5px; fill: #9ba8c7; }
+    .step-num { font-size: 11px; font-weight: 700; letter-spacing: 0.6px; }
+    .step-title { font-size: 13.5px; font-weight: 750; fill: #f4f7ff; }
+    .step-body { font-size: 11px; fill: #b4c0dc; }
+    .pill-text { font-size: 11px; font-weight: 600; }
+    .tier-title { font-size: 12.5px; font-weight: 700; fill: #f1f5ff; }
+    .tier-body { font-size: 10.8px; fill: #a6b4d4; }
+    .micro { font-size: 10.5px; fill: #8e9ec2; }
+  </style>
+
+  <!-- Canvas Background -->
+  <rect x="0" y="0" width="1280" height="790" rx="24" fill="url(#bg-grad)"/>
+  <rect x="0" y="0" width="1280" height="790" rx="24" fill="url(#glow-blue)"/>
+  <rect x="0" y="0" width="1280" height="790" rx="24" fill="url(#glow-violet)"/>
+  <rect x="0" y="0" width="1280" height="790" rx="24" fill="url(#glow-rose)"/>
+  <rect x="1" y="1" width="1278" height="788" rx="23" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <g transform="translate(36, 28)">
+    <rect x="0" y="6" width="12" height="12" rx="6" fill="url(#brand-grad)"/>
+    <text x="22" y="18" class="mono" font-size="13" font-weight="700" fill="#cbd5f5">my-memory</text>
+    <text x="0" y="48" class="sans title">How my-memory Works</text>
+    <text x="0" y="68" class="sans subtitle">Markdown + Git as the single source of truth · SQLite FTS5 (WAL) as a disposable search index · Shared across all your AI agents</text>
+
+    <!-- Right-side Badges -->
+    <g transform="translate(888, 16)">
+      <rect x="0" y="0" width="102" height="28" rx="14" fill="rgba(34,211,238,0.12)" stroke="rgba(34,211,238,0.38)"/>
+      <text x="51" y="18" text-anchor="middle" class="mono pill-text" fill="#22d3ee">Zero LLMs</text>
+
+      <rect x="112" y="0" width="106" height="28" rx="14" fill="rgba(167,139,250,0.12)" stroke="rgba(167,139,250,0.38)"/>
+      <text x="165" y="18" text-anchor="middle" class="mono pill-text" fill="#a78bfa">No Daemons</text>
+
+      <rect x="228" y="0" width="92" height="28" rx="14" fill="rgba(96,165,250,0.12)" stroke="rgba(96,165,250,0.38)"/>
+      <text x="274" y="18" text-anchor="middle" class="mono pill-text" fill="#60a5fa">100% Local</text>
+    </g>
+  </g>
+
+  <!-- Row 1: Agents Layer -->
+  <g transform="translate(36, 118)">
+    <text x="4" y="0" class="mono section-kicker">01 · CONNECTED CODING AGENTS</text>
+
+    <!-- Claude Code -->
+    <g transform="translate(0, 12)" filter="url(#soft-shadow)">
+      <rect width="388" height="78" rx="16" fill="url(#card-surface)" stroke="rgba(167,139,250,0.38)" stroke-width="1.2"/>
+      <rect x="16" y="18" width="10" height="42" rx="5" fill="#a78bfa"/>
+      <text x="38" y="34" class="sans card-title">Claude Code</text>
+      <rect x="284" y="16" width="88" height="22" rx="11" fill="rgba(167,139,250,0.15)"/>
+      <text x="328" y="31" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#c4b5fd">MCP + Hooks</text>
+      <text x="38" y="56" class="mono card-sub">~/.claude.json · settings.json · CLAUDE.md</text>
+    </g>
+
+    <!-- Codex -->
+    <g transform="translate(410, 12)" filter="url(#soft-shadow)">
+      <rect width="388" height="78" rx="16" fill="url(#card-surface)" stroke="rgba(96,165,250,0.38)" stroke-width="1.2"/>
+      <rect x="16" y="18" width="10" height="42" rx="5" fill="#60a5fa"/>
+      <text x="38" y="34" class="sans card-title">Codex</text>
+      <rect x="284" y="16" width="88" height="22" rx="11" fill="rgba(96,165,250,0.15)"/>
+      <text x="328" y="31" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#93c5fd">MCP + Hooks</text>
+      <text x="38" y="56" class="mono card-sub">~/.codex/config.toml · hooks.json · AGENTS.md</text>
+    </g>
+
+    <!-- Antigravity -->
+    <g transform="translate(820, 12)" filter="url(#soft-shadow)">
+      <rect width="388" height="78" rx="16" fill="url(#card-surface)" stroke="rgba(34,211,238,0.38)" stroke-width="1.2"/>
+      <rect x="16" y="18" width="10" height="42" rx="5" fill="#22d3ee"/>
+      <text x="38" y="34" class="sans card-title">Antigravity</text>
+      <rect x="284" y="16" width="88" height="22" rx="11" fill="rgba(34,211,238,0.15)"/>
+      <text x="328" y="31" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#67e8f9">MCP + Hooks</text>
+      <text x="38" y="56" class="mono card-sub">~/.gemini/config/mcp_config.json · hooks.json</text>
+    </g>
+  </g>
+
+  <!-- Connector Bus (Agents <-> Lifecycle) -->
+  <g transform="translate(36, 208)">
+    <!-- Vertical drops from agents -->
+    <line x1="194" y1="0" x2="194" y2="24" stroke="#a78bfa" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <line x1="604" y1="0" x2="604" y2="24" stroke="#60a5fa" stroke-width="1.6" stroke-dasharray="4 3"/>
+    <line x1="1014" y1="0" x2="1014" y2="24" stroke="#22d3ee" stroke-width="1.6" stroke-dasharray="4 3"/>
+
+    <!-- Horizontal bus -->
+    <rect x="84" y="20" width="1040" height="32" rx="16" fill="#12192c" stroke="url(#bus-grad)" stroke-width="1.4"/>
+    <text x="270" y="40" text-anchor="middle" class="mono" font-size="11" font-weight="600" fill="#67e8f9">SessionStart / SessionEnd Hooks</text>
+    <circle cx="445" cy="36" r="2.5" fill="#64748b"/>
+    <text x="615" y="40" text-anchor="middle" class="mono" font-size="11" font-weight="600" fill="#c4b5fd">Single stdio MCP Server (my-memory mcp)</text>
+    <circle cx="792" cy="36" r="2.5" fill="#64748b"/>
+    <text x="952" y="40" text-anchor="middle" class="mono" font-size="11" font-weight="600" fill="#fcd34d">Agent Baton (handoff.md)</text>
+
+    <!-- Drop into Lifecycle -->
+    <line x1="604" y1="52" x2="604" y2="74" stroke="#818cf8" stroke-width="1.8" marker-end="url(#arrow-violet)"/>
+  </g>
+
+  <!-- Row 2: The 5-Stage Lifecycle -->
+  <g transform="translate(36, 286)">
+    <rect width="1208" height="218" rx="20" fill="url(#panel-surface)" stroke="rgba(255,255,255,0.09)" stroke-width="1.2" filter="url(#soft-shadow)"/>
+    <text x="22" y="28" class="mono section-kicker">02 · THE 5-STAGE MEMORY LIFECYCLE (AUTOMATIC EVERY SESSION)</text>
+    <text x="1186" y="28" text-anchor="end" class="mono" font-size="10.5" fill="#7c8db5">Turn 1 context → live capture → sleep consolidation → sync</text>
+
+    <!-- Stage 1 -->
+    <g transform="translate(20, 44)">
+      <rect width="218" height="154" rx="15" fill="#131c31" stroke="rgba(34,211,238,0.42)" stroke-width="1.2"/>
+      <rect x="14" y="14" width="66" height="20" rx="10" fill="rgba(34,211,238,0.16)"/>
+      <text x="47" y="28" text-anchor="middle" class="mono step-num" fill="#22d3ee">STEP 01</text>
+      <text x="14" y="54" class="sans step-title">Wake Up Briefing</text>
+      <text x="14" y="74" class="sans step-body">SessionStart hook detects repo</text>
+      <text x="14" y="90" class="sans step-body">(even git worktrees), refreshes</text>
+      <text x="14" y="106" class="sans step-body">overview.md and injects:</text>
+      <text x="14" y="128" class="mono" font-size="10" fill="#67e8f9">Guardrails · handoff · profile</text>
+      <text x="14" y="143" class="mono" font-size="10" fill="#67e8f9">recent Git commits</text>
+    </g>
+
+    <!-- Arrow 1->2 -->
+    <line x1="242" y1="121" x2="256" y2="121" stroke="#7c8db5" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+
+    <!-- Stage 2 -->
+    <g transform="translate(260, 44)">
+      <rect width="218" height="154" rx="15" fill="#131c31" stroke="rgba(96,165,250,0.42)" stroke-width="1.2"/>
+      <rect x="14" y="14" width="66" height="20" rx="10" fill="rgba(96,165,250,0.16)"/>
+      <text x="47" y="28" text-anchor="middle" class="mono step-num" fill="#60a5fa">STEP 02</text>
+      <text x="14" y="54" class="sans step-title">Work &amp; Reinforce</text>
+      <text x="14" y="74" class="sans step-body">BM25 search &amp; reads reinforce</text>
+      <text x="14" y="90" class="sans step-body">useful notes automatically:</text>
+      <text x="14" y="106" class="mono" font-size="10.5" fill="#93c5fd">hits += 1  ·  TTL +7d</text>
+      <text x="14" y="128" class="sans step-body">Preferences &amp; gotchas saved</text>
+      <text x="14" y="143" class="mono" font-size="10" fill="#93c5fd">immediately via memory_save</text>
+    </g>
+
+    <!-- Arrow 2->3 -->
+    <line x1="482" y1="121" x2="496" y2="121" stroke="#7c8db5" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+
+    <!-- Stage 3 -->
+    <g transform="translate(500, 44)">
+      <rect width="218" height="154" rx="15" fill="#131c31" stroke="rgba(251,113,133,0.46)" stroke-width="1.2"/>
+      <rect x="14" y="14" width="66" height="20" rx="10" fill="rgba(251,113,133,0.16)"/>
+      <text x="47" y="28" text-anchor="middle" class="mono step-num" fill="#fb7185">STEP 03</text>
+      <text x="14" y="54" class="sans step-title">Frustration Learning</text>
+      <text x="14" y="74" class="sans step-body">Diagnoses root cause across</text>
+      <text x="14" y="90" class="sans step-body">9 categories and routes rules:</text>
+      <text x="14" y="108" class="mono" font-size="10" fill="#fda4af">profile/ · tech/&lt;stack&gt;/ · long/</text>
+      <text x="14" y="128" class="sans step-body">Repeats reinforce; 2+ repos</text>
+      <text x="14" y="143" class="mono" font-size="10" fill="#fda4af">auto-promote globally</text>
+    </g>
+
+    <!-- Arrow 3->4 -->
+    <line x1="722" y1="121" x2="736" y2="121" stroke="#7c8db5" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+
+    <!-- Stage 4 -->
+    <g transform="translate(740, 44)">
+      <rect width="218" height="154" rx="15" fill="#131c31" stroke="rgba(167,139,250,0.44)" stroke-width="1.2"/>
+      <rect x="14" y="14" width="66" height="20" rx="10" fill="rgba(167,139,250,0.16)"/>
+      <text x="47" y="28" text-anchor="middle" class="mono step-num" fill="#a78bfa">STEP 04</text>
+      <text x="14" y="54" class="sans step-title">Sleep Consolidation</text>
+      <text x="14" y="74" class="sans step-body">SessionEnd hook runs pass:</text>
+      <text x="14" y="92" class="mono" font-size="10" fill="#c4b5fd">hits &gt;= 3 → long/ or profile/</text>
+      <text x="14" y="108" class="mono" font-size="10" fill="#c4b5fd">expired  → archive/ (safe)</text>
+      <text x="14" y="128" class="sans step-body">Refreshes index.md, appends</text>
+      <text x="14" y="143" class="mono" font-size="10" fill="#c4b5fd">log.md + local git commit</text>
+    </g>
+
+    <!-- Arrow 4->5 -->
+    <line x1="962" y1="121" x2="976" y2="121" stroke="#7c8db5" stroke-width="1.8" marker-end="url(#arrow-slate)"/>
+
+    <!-- Stage 5 -->
+    <g transform="translate(980, 44)">
+      <rect width="208" height="154" rx="15" fill="#131c31" stroke="rgba(251,191,36,0.42)" stroke-width="1.2"/>
+      <rect x="14" y="14" width="66" height="20" rx="10" fill="rgba(251,191,36,0.16)"/>
+      <text x="47" y="28" text-anchor="middle" class="mono step-num" fill="#fbbf24">STEP 05</text>
+      <text x="14" y="54" class="sans step-title">Handoff &amp; Sync</text>
+      <text x="14" y="74" class="sans step-body">Switch agents seamlessly via</text>
+      <text x="14" y="90" class="mono" font-size="10.5" fill="#fcd34d">memory_handoff (open/claim)</text>
+      <text x="14" y="110" class="sans step-body">Sync across machines with</text>
+      <text x="14" y="128" class="mono" font-size="10" fill="#fcd34d">my-memory sync</text>
+      <text x="14" y="143" class="sans step-body">(pull --rebase · reindex · push)</text>
+    </g>
+  </g>
+
+  <!-- Vertical Connectors (Lifecycle -> Storage) -->
+  <g transform="translate(36, 504)">
+    <line x1="410" y1="0" x2="410" y2="26" stroke="#60a5fa" stroke-width="1.6" marker-end="url(#arrow-blue)"/>
+    <line x1="1028" y1="0" x2="1028" y2="26" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#arrow-cyan)"/>
+    <text x="422" y="17" class="mono micro">writes plain .md + YAML frontmatter</text>
+    <text x="1040" y="17" class="mono micro">instant BM25 queries</text>
+  </g>
+
+  <!-- Row 3: Storage Architecture -->
+  <g transform="translate(36, 534)">
+    <!-- Left Panel: Markdown + Git Vault -->
+    <g filter="url(#soft-shadow)">
+      <rect width="816" height="224" rx="20" fill="url(#panel-surface)" stroke="rgba(96,165,250,0.34)" stroke-width="1.3"/>
+      <text x="22" y="28" class="mono section-kicker">03 · SOURCE OF TRUTH — ~/my-memory/ (PLAIN MARKDOWN + GIT)</text>
+      <rect x="652" y="12" width="144" height="22" rx="11" fill="rgba(96,165,250,0.14)"/>
+      <text x="724" y="27" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#93c5fd">Obsidian &amp; Git Native</text>
+
+      <!-- 4 Layer Cards -->
+      <!-- Layer 0: profile/ -->
+      <g transform="translate(20, 44)">
+        <rect width="184" height="128" rx="14" fill="#141b30" stroke="rgba(167,139,250,0.4)"/>
+        <text x="14" y="24" class="mono" font-size="10" font-weight="700" fill="#a78bfa">LAYER 0 · GLOBAL</text>
+        <text x="14" y="45" class="mono tier-title">profile/</text>
+        <text x="14" y="66" class="sans tier-body">Personal rules, taste,</text>
+        <text x="14" y="82" class="sans tier-body">global frictions &amp; 2+</text>
+        <text x="14" y="98" class="sans tier-body">repo promoted rules.</text>
+        <text x="14" y="117" class="mono" font-size="9.8" fill="#c4b5fd">Never expires</text>
+      </g>
+
+      <!-- Layer 1: tech/ -->
+      <g transform="translate(216, 44)">
+        <rect width="184" height="128" rx="14" fill="#141b30" stroke="rgba(34,211,238,0.4)"/>
+        <text x="14" y="24" class="mono" font-size="10" font-weight="700" fill="#22d3ee">LAYER 1 · STACK</text>
+        <text x="14" y="45" class="mono tier-title">tech/&lt;stack&gt;/</text>
+        <text x="14" y="66" class="sans tier-body">Framework &amp; engine</text>
+        <text x="14" y="82" class="sans tier-body">guardrails. Injected</text>
+        <text x="14" y="98" class="sans tier-body">only on stack match.</text>
+        <text x="14" y="117" class="mono" font-size="9.8" fill="#67e8f9">Stack-aware</text>
+      </g>
+
+      <!-- Layer 2: long/ -->
+      <g transform="translate(412, 44)">
+        <rect width="184" height="128" rx="14" fill="#141b30" stroke="rgba(96,165,250,0.4)"/>
+        <text x="14" y="24" class="mono" font-size="10" font-weight="700" fill="#60a5fa">LAYER 2 · PROJECT</text>
+        <text x="14" y="45" class="mono tier-title">projects/&lt;p&gt;/long/</text>
+        <text x="14" y="66" class="sans tier-body">overview.md, ADRs,</text>
+        <text x="14" y="82" class="sans tier-body">gotchas &amp; project</text>
+        <text x="14" y="98" class="sans tier-body">frictions. Permanent.</text>
+        <text x="14" y="117" class="mono" font-size="9.8" fill="#93c5fd">Permanent</text>
+      </g>
+
+      <!-- Layer 3: short/ -> archive/ -->
+      <g transform="translate(608, 44)">
+        <rect width="188" height="128" rx="14" fill="#141b30" stroke="rgba(251,191,36,0.4)"/>
+        <text x="14" y="24" class="mono" font-size="10" font-weight="700" fill="#fbbf24">LAYER 3 · WORKING</text>
+        <text x="14" y="45" class="mono tier-title">short/ → archive/</text>
+        <text x="14" y="66" class="sans tier-body">7d TTL notes + Git</text>
+        <text x="14" y="82" class="sans tier-body">recent-activity.md.</text>
+        <text x="14" y="98" class="sans tier-body">Hot promotes, cold</text>
+        <text x="14" y="117" class="mono" font-size="9.8" fill="#fcd34d">archives reversibly</text>
+      </g>
+
+      <!-- Bottom Catalog Bar -->
+      <rect x="20" y="184" width="776" height="28" rx="10" fill="rgba(255,255,255,0.03)" stroke="rgba(255,255,255,0.07)"/>
+      <text x="36" y="202" class="mono" font-size="10.5" fill="#9ba8c7">index.md (live wiki catalog)</text>
+      <circle cx="242" cy="198" r="2.2" fill="#64748b"/>
+      <text x="256" y="202" class="mono" font-size="10.5" fill="#9ba8c7">log.md (append-only timeline)</text>
+      <circle cx="468" cy="198" r="2.2" fill="#64748b"/>
+      <text x="482" y="202" class="mono" font-size="10.5" fill="#9ba8c7">my-memory bootstrap (zero cold start)</text>
+    </g>
+
+    <!-- Bidirectional Sync Arrow between Vault and SQLite -->
+    <g transform="translate(818, 108)">
+      <line x1="2" y1="0" x2="36" y2="0" stroke="#60a5fa" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-blue)"/>
+      <line x1="38" y1="16" x2="4" y2="16" stroke="#22d3ee" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-cyan)"/>
+    </g>
+
+    <!-- Right Panel: Disposable SQLite FTS5 Index -->
+    <g transform="translate(860, 0)" filter="url(#soft-shadow)">
+      <rect width="348" height="224" rx="20" fill="url(#panel-surface)" stroke="rgba(34,211,238,0.4)" stroke-width="1.3" stroke-dasharray="6 4"/>
+      <text x="22" y="28" class="mono section-kicker">04 · DERIVED SEARCH INDEX</text>
+      <text x="22" y="54" class="mono card-title" fill="#22d3ee">.index/memory.sqlite</text>
+      <rect x="234" y="38" width="92" height="22" rx="11" fill="rgba(251,113,133,0.16)"/>
+      <text x="280" y="53" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#fda4af">Disposable</text>
+
+      <g transform="translate(22, 74)">
+        <rect width="304" height="32" rx="10" fill="#141b30" stroke="rgba(255,255,255,0.07)"/>
+        <text x="14" y="20" class="mono" font-size="11" fill="#e2e8f0">FTS5 BM25 + unicode61 (diacritics)</text>
+      </g>
+      <g transform="translate(22, 114)">
+        <rect width="304" height="32" rx="10" fill="#141b30" stroke="rgba(255,255,255,0.07)"/>
+        <text x="14" y="20" class="mono" font-size="11" fill="#e2e8f0">WAL mode + busy_timeout=5000ms</text>
+      </g>
+      <g transform="translate(22, 154)">
+        <rect width="304" height="50" rx="10" fill="rgba(34,211,238,0.08)" stroke="rgba(34,211,238,0.28)"/>
+        <text x="14" y="21" class="sans" font-size="11.5" font-weight="600" fill="#f1f5ff">Gitignored · Delete anytime</text>
+        <text x="14" y="39" class="mono" font-size="10.5" fill="#67e8f9">my-memory reindex  → rebuilds in &lt;1s</text>
+      </g>
+    </g>
+  </g>
+</svg>

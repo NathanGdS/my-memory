@@ -6,15 +6,37 @@ Built to share persistent memory seamlessly across **Claude Code**, **Codex**, a
 
 ---
 
-## Why `my-memory`?
+## How It Works
 
-- **Markdown + Git as Source of Truth:** Every note is a plain `.md` file with YAML frontmatter inside `~/my-memory/` (or `$MY_MEMORY_DIR`). Open it in Obsidian, edit it by hand, `grep` it, or inspect full history with `git log`.
-- **Disposable SQLite FTS5 Index:** Fast BM25 full-text search (`unicode61` with diacritic removal) stored in `.index/memory.sqlite`. Delete it anytime — `my-memory reindex` rebuilds it from Markdown in under a second.
-- **Short-Term TTL + Usage Reinforcement:** Transient session notes start in `short/` with a TTL (default `7d`). Every time a note is matched in search or read, `hits` increments by `1` and its expiration window extends (`+7d`).
-- **Automatic Consolidation ("Sleep" Pass):** `my-memory consolidate` promotes frequently accessed notes (`hits >= 3`, decisions, or rules) to permanent `long/` memory (or `#profile` notes to global `profile/`), moves expired notes to `archive/` (reversible, excluded from default search), refreshes `index.md`, appends to `log.md`, and creates a Git commit.
-- **Structured Frustration Learning & Guardrails:** Automatically diagnoses user frustrations (`what_happened`, `root_cause`, `prevention`) across 9 origin categories (`planning`, `execution`, `autonomy`, `workflow`, `tooling`, `tech`, `communication`, `design`, `other`), routes rules by category (`profile/frictions/`, stack-scoped `tech/<stack>/`, or `projects/<proj>/long/frictions/`), tracks recurrence without duplicating notes, promotes cross-project recurrences (2+ repos) to global `profile/`, and injects high-priority `## Guardrails` into `SessionStart` briefings.
-- **Multi-Agent Safe:** Uses SQLite `WAL` mode (`busy_timeout=5000`) and a `stdio` MCP server (`my-memory mcp`) so multiple agents running concurrently never lock each other out, plus `handoff.md` for explicit agent-to-agent baton passing.
-- **Strictly Separated Code & Data:** This repository contains only the CLI/MCP tool. Your personal vault lives in `~/my-memory/` and can be synced privately across machines with `my-memory sync`.
+![How my-memory works](docs/assets/how-it-works.svg)
+
+> Prefer exploring interactively? Run **`my-memory how-it-works`** to open the visual walkthrough in your browser, or **`my-memory how-it-works --text`** to print the ASCII architecture and lifecycle directly in your terminal.
+
+### A Day in the Life of a Memory
+
+Instead of stuffing entire transcripts into vector databases or relying on cloud LLM summarization, `my-memory` runs a deterministic **5-stage loop** directly on top of plain Markdown files in `~/my-memory/`:
+
+1. **Wake Up (`SessionStart` Hook) — Turn-1 Context Without Copy-Paste**
+   The moment you start a session in Claude Code, Codex, or Antigravity, a lightweight hook detects your active repo (even inside `.claude/worktrees/...`), auto-generates or refreshes `overview.md`, and injects a token-budgeted briefing: priority `## Guardrails` (global + stack-matched `tech/<stack>/` + project), any open `handoff.md`, recent Git commits, and your `profile/` rules.
+
+2. **Work & Reinforce (Live MCP) — Useful Knowledge Strengthens Automatically**
+   As you work, agents query `.index/memory.sqlite` with BM25 (`memory_search`) and save standing preferences or bug gotchas (`memory_save`). New working notes start in `short/` with a `7d` TTL — every time a note is matched or read, `hits` increments by `1` and its expiration extends `+7d`. Noise fades; useful knowledge survives.
+
+3. **Turn Frustrations into Guardrails (`memory_record_friction`) — Never Repeat a Correction**
+   When an agent annoys you, skips verification, ignores your visual taste, or acts without asking, it fixes the issue first and records a structured diagnosis (`what_happened`, `root_cause`, `prevention`) across **9 categories**. Similar frustrations reinforce the same note (`recurrence += 1`, `pinned = true`) instead of creating duplicates, and project frictions seen across **2+ repos** automatically promote to global `profile/frictions/`.
+
+4. **Sleep Consolidation (`SessionEnd` / `Stop` Hook) — Promote Hot, Archive Cold**
+   When a session finishes, a debounced consolidation pass (`<5ms` when clean) captures recent Git activity (`short/recent-activity.md`), promotes proven `short/` notes (`hits >= 3`, decisions, rules, or `#profile` tags) into permanent `long/` or `profile/`, moves expired notes into reversible `archive/`, refreshes `index.md`, appends to `log.md`, and creates a local Git commit.
+
+5. **Pass the Baton & Sync (`handoff` + `sync`) — Switch Agents or Machines Effortlessly**
+   Because every agent shares the same Markdown vault and SQLite `WAL` index (`busy_timeout=5000ms`), Claude Code can write a `handoff.md` (`status: open`) that Codex or Antigravity claims on turn 1. Run `my-memory sync` anytime to sync your private vault across machines via Git.
+
+### Core Design Principles
+
+- **Markdown + Git as Single Source of Truth:** Every memory is a readable `.md` file with YAML frontmatter in `~/my-memory/` (or `$MY_MEMORY_DIR`). Edit it in Obsidian, `grep` it, or audit history with `git log`.
+- **Disposable SQLite FTS5 Index:** Fast BM25 search (`unicode61` with diacritic removal) lives in gitignored `.index/memory.sqlite`. Delete it anytime — `my-memory reindex` rebuilds it from Markdown in under a second.
+- **Zero LLMs, Zero Daemons, 100% Local:** No API keys, no background services, no vendor lock-in.
+- **Strictly Separated Code & Data:** This repo contains only the CLI and MCP server. Your personal vault lives outside in `~/my-memory/`.
 
 ---
 
@@ -44,7 +66,7 @@ uv pip install -e ".[dev]"
 ## Quickstart
 
 ```bash
-# 1. Create ~/my-memory/, install MCP + lifecycle hooks + global triggers, AND bootstrap existing sessions
+# 1. Create ~/my-memory/, wire MCP + lifecycle hooks + triggers, AND bootstrap existing sessions
 my-memory init --setup-agents --bootstrap
 
 # (Optional) Preview what bootstrap would import first without writing files:
@@ -52,24 +74,26 @@ my-memory bootstrap --dry-run
 
 # (Optional) Force-configure all 3 supported agents (Claude Code, Codex, Antigravity):
 my-memory init --setup-agents --agents all
+
+# (Optional) Open the interactive visual walkthrough anytime:
+my-memory how-it-works
 ```
 
-### Automatic Memory Triggers & Lifecycle Hooks
+### What `init --setup-agents` Configures
 
-Running `my-memory init --setup-agents` configures **3 automatic triggers** across **Claude Code**, **Codex**, and **Antigravity** so memory stays active without manual babysitting:
+1. **Immediate Capture Rules (MCP + Global Instructions):** Injects trigger guidance into the MCP server and global agent files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) so standing preferences (`memory_save`), bug gotchas, and user frustrations (`memory_record_friction`) are captured immediately in concise English and shared across all 3 agents.
+2. **Lifecycle Hooks (`SessionStart` + `SessionEnd`):** Registers automatic briefing injection and debounced sleep consolidation in `~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json`.
 
-1. **Immediate Intent, Correction & Frustration Capture (MCP + Global Rules):**
-   - Injects imperative trigger instructions in the MCP server and global agent rule files (`~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`), instructing agents to persist memory notes and guardrails in **concise English** to save tokens.
-   - Detecting frustration, impatience, rejected output, omissions, or repeated corrections triggers an **immediate** `memory_record_friction` call (after fixing the immediate issue), recording structured diagnosis + prevention rule with a discreet 1-line notice.
-   - Saying *"always do X"*, *"never do Y"*, *"remember that..."*, or correcting the agent triggers an **immediate** `memory_save` call (`tier="profile"` for personal/cross-project habits; `tier="long"` for repo-specific rules/decisions; `tier="short"` for newly solved bug gotchas) — writing to `my-memory` so all 3 agents share the rule immediately.
-2. **Automatic `SessionStart` Briefing Hook:**
-   - Registers a lightweight `SessionStart` hook (`~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json`) that detects your active project (even inside `.claude/worktrees/...`), auto-generates `overview.md`, and injects `memory_briefing(project)` (including stack-matched `## Guardrails`) automatically on turn 1.
-3. **Debounced `SessionEnd` / `Stop` Auto-Consolidation Hook:**
-   - Captures rolling Git activity (`short/recent-activity.md`), promotes hot `short/` notes (`hits >= 3`, decisions, rules) to `long/` or `profile/`, archives expired notes, refreshes `index.md`, and commits to your local vault when needed (`<5ms` check when clean).
+### Zero-Cold-Start Bootstrap (`my-memory bootstrap`)
 
-### Structured Frustration Learning & Guardrails (`memory_record_friction`)
+Instead of starting from an empty vault, `my-memory bootstrap` scans your locally installed agents (**Claude Code**, **Codex**, and **Antigravity**) **100% offline with automatic secret redaction**:
 
-When an agent frustrates you, `my-memory` captures the root cause and turns it into a permanent guardrail so no agent repeats the mistake:
+1. **Global Rules → `profile/`:** Imports `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (stripping managed `my-memory` blocks to avoid loops).
+2. **Curated Agent Memories → `long/` (and `profile/`):** Imports per-project memories from `~/.claude/projects/*/memory/*.md`, `~/.codex/memories_*.sqlite`, and Antigravity Knowledge Items (`~/.gemini/antigravity/knowledge/`).
+3. **Recent Sessions (default: last 14 days) → `short/`:** Builds a clean per-project digest across all 3 agents with a `14d` TTL — merging git worktrees into their parent repo, filtering noise, and redacting tokens/secrets (`sk-...`, `ghp_...`, `Bearer ...`, `*_SECRET=...`, PEM keys).
+4. **Idempotent Consolidation:** Refreshes `index.md`, logs to `log.md`, indexes into SQLite FTS5, and commits locally.
+
+### Structured Frustration Routing (`memory_record_friction`)
 
 | Category | Covers | Default Routing (`scope="auto"`) |
 | :--- | :--- | :--- |
@@ -82,18 +106,6 @@ When an agent frustrates you, `my-memory` captures the root cause and turns it i
 | `workflow` | Git conventions, PR sizing, spec/ADR locations | Project (`projects/<proj>/long/frictions/`) |
 | `design` | Visual taste, dark/light theme, UI/UX polish | Project (`projects/<proj>/long/frictions/`) |
 | `other` | Any other origin | Project (`projects/<proj>/long/frictions/`) |
-
-- **Recurrence & Auto-Promotion:** Similar frustrations in the same category reinforce the existing note (`recurrence += 1`, `pinned = True`, appends to `## Occurrences`) instead of creating duplicates. If a project-level friction repeats across **2+ projects**, it automatically promotes to `profile/frictions/` so it applies everywhere.
-- **Stack-Aware Briefing Injection:** `## Guardrails (Learned from Frustrations)` is injected at the top of `SessionStart` briefings (global + matching `tech/` stack detected from `overview.md` + active project), ordered by recurrence.
-
-### Zero-Cold-Start Bootstrap (`my-memory bootstrap`)
-
-Instead of starting from an empty vault, `my-memory bootstrap` scans your installed agents (**Claude Code**, **Codex**, and **Antigravity**) locally and populates your vault in seconds — **100% offline, zero LLM calls, with automatic secret redaction**:
-
-1. **Global Rules → `profile/`:** Imports `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` (automatically stripping managed `my-memory` blocks to avoid self-import loops).
-2. **Curated Agent Memories → `long/` (and `profile/`):** Imports curated per-project memories from `~/.claude/projects/*/memory/*.md`, `~/.codex/memories_*.sqlite`, and Antigravity Knowledge Items (`~/.gemini/antigravity/knowledge/`).
-3. **Recent Sessions (default: last 14 days) → `short/`:** Extracts a clean, consolidated activity digest per active project across Claude Code, Codex, and Antigravity (`conversation_summaries.db` + `brain/` transcripts) with a `14d` TTL — merging git worktrees into their parent project, filtering out scratch/subagent noise, and redacting API keys, tokens, and credentials (`sk-...`, `ghp_...`, `Bearer ...`, `*_SECRET=...`, PEM keys).
-4. **Automatic Consolidation:** Builds `index.md`, logs the import in `log.md`, indexes everything into SQLite FTS5, and commits locally. Running `my-memory bootstrap` multiple times is idempotent.
 
 ---
 
@@ -110,16 +122,16 @@ Your personal data lives in `~/my-memory/` by default (override anytime via `$MY
 │   ├── workflow.md
 │   ├── stack.md
 │   └── communication.md
-├── tech/                        # Stack-scoped guardrails (injected only when project stack matches)
+├── tech/                        # Layer 1: Stack-scoped guardrails (injected only on stack match)
 │   └── <stack>/
 │       └── <slug>.md
 ├── projects/
 │   └── my-app/
 │       ├── handoff.md           # Agent-to-agent session handoff (open | claimed)
-│       ├── short/               # Short-term project memory (TTL: 7–14 days, reinforced on use)
+│       ├── short/               # Layer 3: Short-term memory (TTL: 7–14 days, reinforced on use)
 │       │   ├── recent-activity.md
 │       │   └── 2026-12-17-fastapi-cors-bug.md
-│       ├── long/                # Consolidated long-term project memory (no expiration)
+│       ├── long/                # Layer 2: Consolidated long-term memory (permanent)
 │       │   ├── overview.md
 │       │   ├── decisions/
 │       │   ├── gotchas/
@@ -202,6 +214,9 @@ Notes edited manually in Obsidian (even without YAML frontmatter) are parsed and
 ## CLI Reference
 
 ```bash
+# Open the interactive visual "How It Works" guide in your browser (or print ASCII in terminal)
+my-memory how-it-works [--text] [--output ./how-it-works.html] [--no-open]
+
 # Initialize vault, configure MCP clients, and bootstrap from recent local agent sessions
 my-memory init [--setup-agents] [--agents claude,codex,antigravity|all] [--bootstrap] [--days 14]
 

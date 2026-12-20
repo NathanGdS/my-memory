@@ -30,6 +30,11 @@ from my_memory.dashboard import (
 from my_memory.frictions import list_frictions, record_friction
 from my_memory.handoff import claim_handoff, read_handoff, write_handoff
 from my_memory.hooks import format_session_start_output, parse_hook_stdin, run_session_end_hook
+from my_memory.how_it_works import (
+    build_how_it_works_data,
+    render_how_it_works_text,
+    write_how_it_works_html,
+)
 from my_memory.index import reindex_vault, search_notes, upsert_note
 from my_memory.models import parse_ttl_days
 from my_memory.profile_sync import apply_profile_to_file
@@ -410,6 +415,44 @@ def _cmd_dashboard(args: argparse.Namespace, vault_dir: Path) -> int:
     return 0
 
 
+def _cmd_how_it_works(args: argparse.Namespace, vault_dir: Path) -> int:
+    if args.text:
+        if args.json:
+            print(
+                json.dumps(
+                    {"mode": "text", "guide": build_how_it_works_data()},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 0
+        print(render_how_it_works_text())
+        return 0
+
+    out_override = Path(args.output) if args.output else None
+    html_path = write_how_it_works_html(vault_dir, output_path=out_override)
+    if not args.no_open:
+        open_in_browser(html_path.as_uri())
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "mode": "html",
+                    "html_path": str(html_path),
+                    "guide": build_how_it_works_data(),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    print(f"How It Works guide written to: {html_path}")
+    print("Tip: pass --text to print the ASCII guide directly in your terminal.")
+    return 0
+
+
 def _cmd_friction_add(args: argparse.Namespace, vault_dir: Path) -> int:
     tags: list[str] = []
     if args.tags:
@@ -674,6 +717,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_dash.add_argument("--no-open", action="store_true", help="Do not open the dashboard in a browser tab")
     p_dash.add_argument("--sync-first", action="store_true", help="Run a sync/consolidate pass before opening")
     p_dash.set_defaults(func=_cmd_dashboard)
+
+    # how-it-works
+    p_hiw = sub.add_parser(
+        "how-it-works",
+        parents=[common],
+        help="Open the interactive visual How It Works guide in your browser (or print with --text)",
+    )
+    p_hiw.add_argument(
+        "--text",
+        action="store_true",
+        help="Print the ASCII architecture and lifecycle walkthrough in the terminal instead of opening HTML",
+    )
+    p_hiw.add_argument(
+        "--output",
+        default=None,
+        help="Output path for the HTML guide (default: <vault>/.index/how-it-works.html)",
+    )
+    p_hiw.add_argument("--no-open", action="store_true", help="Write the HTML guide without opening a browser tab")
+    p_hiw.set_defaults(func=_cmd_how_it_works)
 
     # friction
     p_fric = sub.add_parser("friction", help="Record and inspect structured user frustrations and guardrails")
