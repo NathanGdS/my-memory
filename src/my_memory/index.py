@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS notes (
     hits          INTEGER DEFAULT 0,
     pinned        INTEGER DEFAULT 0,
     supersedes    TEXT,
+    status        TEXT DEFAULT 'active',
+    superseded_by TEXT,
+    revoked_reason TEXT,
+    revoked_at    TEXT,
     category      TEXT,
     recurrence    INTEGER DEFAULT 0,
     prevention    TEXT DEFAULT '',
@@ -90,6 +94,10 @@ class SearchHit:
 
 
 _MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("status", "TEXT DEFAULT 'active'"),
+    ("superseded_by", "TEXT"),
+    ("revoked_reason", "TEXT"),
+    ("revoked_at", "TEXT"),
     ("category", "TEXT"),
     ("recurrence", "INTEGER DEFAULT 0"),
     ("prevention", "TEXT DEFAULT ''"),
@@ -126,8 +134,9 @@ def _upsert_note_conn(conn: sqlite3.Connection, note: Note) -> None:
         INSERT INTO notes (
             path, id, title, tier, kind, project, tags,
             created_at, last_accessed, expires_at, hits, pinned, supersedes,
+            status, superseded_by, revoked_reason, revoked_at,
             category, recurrence, prevention, stack, body
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(path) DO UPDATE SET
             id = excluded.id,
             title = excluded.title,
@@ -141,6 +150,10 @@ def _upsert_note_conn(conn: sqlite3.Connection, note: Note) -> None:
             hits = excluded.hits,
             pinned = excluded.pinned,
             supersedes = excluded.supersedes,
+            status = excluded.status,
+            superseded_by = excluded.superseded_by,
+            revoked_reason = excluded.revoked_reason,
+            revoked_at = excluded.revoked_at,
             category = excluded.category,
             recurrence = excluded.recurrence,
             prevention = excluded.prevention,
@@ -161,6 +174,10 @@ def _upsert_note_conn(conn: sqlite3.Connection, note: Note) -> None:
             int(note.hits),
             1 if note.pinned else 0,
             note.supersedes,
+            note.status or "active",
+            note.superseded_by,
+            note.revoked_reason,
+            note.revoked_at,
             note.category,
             int(note.recurrence),
             note.prevention or "",
@@ -248,6 +265,7 @@ def _run_fts_query(
         params.append(tier.strip().lower())
     elif not include_archive:
         where_clauses.append("n.tier != 'archive'")
+        where_clauses.append("COALESCE(n.status, 'active') = 'active'")
 
     where_sql = " AND ".join(where_clauses)
     sql = f"""

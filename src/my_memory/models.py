@@ -11,7 +11,7 @@ from typing import Any
 
 import yaml
 
-from my_memory.config import DEFAULT_PROJECT, VALID_TIERS
+from my_memory.config import DEFAULT_PROJECT, VALID_STATUSES, VALID_TIERS
 
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 _HEADING_RE = re.compile(r"^\s*#\s+(.+?)\s*$", re.MULTILINE)
@@ -34,6 +34,10 @@ class Note:
     hits: int = 0
     pinned: bool = False
     supersedes: str | None = None
+    status: str = "active"  # active | superseded | revoked
+    superseded_by: str | None = None
+    revoked_reason: str | None = None
+    revoked_at: str | None = None
     category: str | None = None
     prevention: str | None = None
     recurrence: int = 0
@@ -67,6 +71,14 @@ class Note:
         meta["hits"] = int(self.hits)
         meta["pinned"] = bool(self.pinned)
         meta["supersedes"] = self.supersedes
+        if self.status and self.status != "active":
+            meta["status"] = self.status
+        if self.superseded_by:
+            meta["superseded_by"] = self.superseded_by
+        if self.revoked_reason:
+            meta["revoked_reason"] = self.revoked_reason
+        if self.revoked_at:
+            meta["revoked_at"] = self.revoked_at
 
         yaml_block = yaml.safe_dump(
             meta,
@@ -154,6 +166,8 @@ def infer_location_metadata(rel_posix: str) -> tuple[str, str | None]:
         return "profile", None
     if parts[0] == "tech":
         return "tech", None
+    if parts[0] == "archive":
+        return "archive", None
     if parts[0] == "projects" and len(parts) >= 3:
         project = parts[1]
         bucket = parts[2]
@@ -215,6 +229,21 @@ def parse_markdown_note(raw_text: str, rel_posix: str) -> Note:
     if supersedes is not None:
         supersedes = str(supersedes).strip() or None
 
+    raw_status = meta.get("status")
+    status = str(raw_status).strip().lower() if raw_status is not None else "active"
+    if status not in VALID_STATUSES:
+        status = "active"
+
+    superseded_by = meta.get("superseded_by")
+    if superseded_by is not None:
+        superseded_by = str(superseded_by).strip() or None
+
+    revoked_reason = meta.get("revoked_reason")
+    if revoked_reason is not None:
+        revoked_reason = str(revoked_reason).strip() or None
+
+    revoked_at = _coerce_date_str(meta.get("revoked_at"), fallback=None)
+
     raw_cat = meta.get("category")
     category = str(raw_cat).strip().lower() or None if raw_cat is not None else None
 
@@ -246,6 +275,10 @@ def parse_markdown_note(raw_text: str, rel_posix: str) -> Note:
         hits=hits,
         pinned=pinned,
         supersedes=supersedes,
+        status=status,
+        superseded_by=superseded_by,
+        revoked_reason=revoked_reason,
+        revoked_at=revoked_at,
         category=category,
         prevention=prevention,
         recurrence=recurrence,

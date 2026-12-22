@@ -82,12 +82,15 @@ def regenerate_index_md(vault_dir: Path, *, today: dt.date | None = None) -> Pat
 
     profile_notes: list[Note] = []
     tech_notes: list[Note] = []
+    global_archived: list[Note] = []
     projects: dict[str, dict[str, list[Note]]] = {}
 
     for fpath in files:
         rel_posix = fpath.relative_to(vault_resolved).as_posix()
         note = parse_markdown_note(fpath.read_text(encoding="utf-8"), rel_posix)
-        if note.tier == "profile":
+        if note.tier == "archive" and not note.project:
+            global_archived.append(note)
+        elif note.tier == "profile":
             profile_notes.append(note)
         elif note.tier == "tech":
             tech_notes.append(note)
@@ -124,6 +127,9 @@ def regenerate_index_md(vault_dir: Path, *, today: dt.date | None = None) -> Pat
         for n in sorted(tech_notes, key=lambda x: (-int(x.recurrence or 1), x.path)):
             stack_str = ", ".join(n.stack) if n.stack else "general"
             lines.append(f"- [{n.title}]({n.path}) (`tech/{stack_str}`, x{max(1, n.recurrence)})")
+
+    if global_archived:
+        lines.extend(["", "## Global Archive", "", f"- {len(global_archived)} archived global/tech note(s)"])
 
     lines.extend(["", "## Projects", ""])
     if not projects:

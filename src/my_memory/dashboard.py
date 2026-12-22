@@ -395,7 +395,7 @@ def collect_telemetry(
             }
         )
 
-        if note.kind == "friction" and note.tier != "archive":
+        if note.kind == "friction" and note.tier != "archive" and note.status == "active":
             cat_key = note.category or "other"
             frictions_by_category[cat_key] = frictions_by_category.get(cat_key, 0) + 1
             friction_items.append(
@@ -413,7 +413,7 @@ def collect_telemetry(
                 }
             )
 
-        if note.tier not in ("profile", "tech"):
+        if note.tier not in ("profile", "tech") and not (note.tier == "archive" and not note.project):
             pname = note.project or DEFAULT_PROJECT
             pinfo = proj_acc.setdefault(
                 pname,

@@ -18,6 +18,13 @@ from my_memory.config import (
 )
 from my_memory.consolidate import append_log_entries
 from my_memory.index import delete_note, upsert_note
+from my_memory.lifecycle import (
+    ConflictCandidate,
+    find_possible_conflicts,
+    forget_note,
+    has_opposite_polarity,
+    resolve_note_target,
+)
 from my_memory.models import Note, parse_markdown_note, slugify, today_iso
 from my_memory.sanitize import sanitize_secrets
 from my_memory.vault import _unique_note_path, create_note, init_vault, list_note_files
@@ -54,8 +61,10 @@ class FrictionResult:
     notice: str
     project: str | None = None
     previous_path: str | None = None
+    superseded_path: str | None = None
     stack: list[str] = field(default_factory=list)
     seen_in_projects: list[str] = field(default_factory=list)
+    possible_conflicts: list[ConflictCandidate] = field(default_factory=list)
 
 
 def _norm_tokens(text: str) -> set[str]:
@@ -175,7 +184,7 @@ def list_frictions(
             continue
         if note.kind != "friction":
             continue
-        if not include_archive and note.tier == "archive":
+        if not include_archive and (note.tier == "archive" or note.status != "active"):
             continue
         if cat_filter and note.category != cat_filter:
             continue
@@ -197,20 +206,26 @@ def _find_matching_friction(
     category: str,
     title: str,
     prevention: str,
+    exclude_paths: set[str] | None = None,
     threshold: float = FRICTION_MATCH_SIMILARITY_THRESHOLD,
 ) -> Note | None:
     """Find an active friction note in the same category matching by exact slug or token overlap."""
     target_slug = slugify(title)
     new_full = _norm_tokens(f"{title} {prevention}")
     new_prev = _norm_tokens(prevention)
+    excluded = exclude_paths or set()
 
     best_note: Note | None = None
     best_score = 0.0
 
     for note in list_frictions(vault_dir, category=category, include_archive=False):
+        if note.path in excluded:
+            continue
+        cand_prev = note.prevention or ""
+        if has_opposite_polarity(prevention, cand_prev or note.title):
+            continue
         if slugify(note.title) == target_slug:
             return note
-        cand_prev = note.prevention or ""
         cand_full = _norm_tokens(f"{note.title} {cand_prev}")
         score = max(
             _jaccard(new_full, cand_full),
@@ -244,6 +259,7 @@ def record_friction(
     project: str | None = None,
     stack: list[str] | None = None,
     tags: list[str] | None = None,
+    supersedes: str | None = None,
     today: dt.date | None = None,
 ) -> FrictionResult:
     """Record a new structured frustration or reinforce/promote a recurring one."""
@@ -277,11 +293,18 @@ def record_friction(
     extra_tags = [t.strip().lstrip("#").lower() for t in (tags or []) if t and t.strip()]
     merged_tags = list(dict.fromkeys(["friction", cat_norm, *clean_stack, *extra_tags]))
 
+    # Pre-validate supersedes target BEFORE writing or mutating any note
+    sup_target_rel: str | None = None
+    if supersedes and supersedes.strip():
+        sup_file = resolve_note_target(vault_resolved, supersedes, include_archive=False)
+        sup_target_rel = sup_file.relative_to(vault_resolved).as_posix()
+
     matched = _find_matching_friction(
         vault_resolved,
         category=cat_norm,
         title=clean_title,
         prevention=clean_prev,
+        exclude_paths={sup_target_rel} if sup_target_rel else None,
     )
 
     if matched is not None:
@@ -334,11 +357,31 @@ def record_friction(
                 vault_resolved,
                 [f"## [{date_str}] promote-friction | {matched.title} (`{old_path}` -> `{new_rel}`)"],
             )
+            superseded_new_path: str | None = None
+            if sup_target_rel and sup_target_rel != new_rel:
+                f_res = forget_note(
+                    vault_resolved,
+                    sup_target_rel,
+                    reason=f"Superseded by {new_rel}",
+                    status="superseded",
+                    superseded_by=new_rel,
+                    today=ref_date,
+                )
+                superseded_new_path = f_res.new_path
+
+            conflicts = find_possible_conflicts(
+                vault_resolved,
+                title=matched.title,
+                body=matched.prevention or clean_prev,
+                project=proj_slug,
+                exclude_paths=[new_rel],
+            )
             notice = _build_notice("promoted_to_global", cat_norm, matched.prevention or clean_prev, matched.recurrence)
             return FrictionResult(
                 action="promoted_to_global",
                 path=new_rel,
                 previous_path=old_path,
+                superseded_path=superseded_new_path,
                 title=matched.title,
                 tier=matched.tier,
                 category=cat_norm,
@@ -349,14 +392,35 @@ def record_friction(
                 project=matched.project,
                 stack=list(matched.stack),
                 seen_in_projects=list(matched.seen_in_projects),
+                possible_conflicts=conflicts,
             )
 
         old_file.write_text(matched.to_markdown(), encoding="utf-8")
         upsert_note(vault_resolved, matched)
+        superseded_new_path = None
+        if sup_target_rel and sup_target_rel != matched.path:
+            f_res = forget_note(
+                vault_resolved,
+                sup_target_rel,
+                reason=f"Superseded by {matched.path}",
+                status="superseded",
+                superseded_by=matched.path,
+                today=ref_date,
+            )
+            superseded_new_path = f_res.new_path
+
+        conflicts = find_possible_conflicts(
+            vault_resolved,
+            title=matched.title,
+            body=matched.prevention or clean_prev,
+            project=proj_slug,
+            exclude_paths=[matched.path],
+        )
         notice = _build_notice("reinforced", cat_norm, matched.prevention or clean_prev, matched.recurrence)
         return FrictionResult(
             action="reinforced",
             path=matched.path,
+            superseded_path=superseded_new_path,
             title=matched.title,
             tier=matched.tier,
             category=cat_norm,
@@ -367,6 +431,7 @@ def record_friction(
             project=matched.project,
             stack=list(matched.stack),
             seen_in_projects=list(matched.seen_in_projects),
+            possible_conflicts=conflicts,
         )
 
     # Create a brand new structured friction note
@@ -396,6 +461,7 @@ def record_friction(
         kind="friction",
         tags=merged_tags,
         pinned=pinned,
+        supersedes=sup_target_rel,
         category=cat_norm,
         prevention=clean_prev,
         recurrence=1,
@@ -404,10 +470,31 @@ def record_friction(
         today=ref_date,
     )
     upsert_note(vault_resolved, note)
+
+    superseded_new_path = None
+    if sup_target_rel and sup_target_rel != note.path:
+        f_res = forget_note(
+            vault_resolved,
+            sup_target_rel,
+            reason=f"Superseded by {note.path}",
+            status="superseded",
+            superseded_by=note.path,
+            today=ref_date,
+        )
+        superseded_new_path = f_res.new_path
+
+    conflicts = find_possible_conflicts(
+        vault_resolved,
+        title=clean_title,
+        body=clean_prev,
+        project=proj_slug,
+        exclude_paths=[note.path],
+    )
     notice = _build_notice("created", cat_norm, clean_prev, 1)
     return FrictionResult(
         action="created",
         path=note.path,
+        superseded_path=superseded_new_path,
         title=note.title,
         tier=note.tier,
         category=cat_norm,
@@ -418,4 +505,5 @@ def record_friction(
         project=note.project,
         stack=list(note.stack),
         seen_in_projects=list(note.seen_in_projects),
+        possible_conflicts=conflicts,
     )

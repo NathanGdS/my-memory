@@ -1,4 +1,4 @@
-"""MCP stdio server exposing the 7 local memory tools for Claude Code, Antigravity, and Codex."""
+"""MCP stdio server exposing the 8 local memory tools for Claude Code, Antigravity, and Codex."""
 
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ from my_memory.consolidate import consolidate_vault
 from my_memory.frictions import record_friction
 from my_memory.handoff import claim_handoff, read_handoff, write_handoff
 from my_memory.index import search_notes, upsert_note
-from my_memory.vault import create_note, init_vault, read_note
+from my_memory.lifecycle import forget_note, save_note_with_lifecycle
+from my_memory.vault import init_vault, read_note
 
 
 def _ensure_vault(vault_dir: Path) -> Path:
@@ -27,7 +28,7 @@ def _ensure_vault(vault_dir: Path) -> Path:
 
 
 def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
-    """Create and configure the MCP server with all 7 my-memory tools."""
+    """Create and configure the MCP server with all 8 my-memory tools."""
     mcp = _MCPServer(
         "my-memory",
         instructions=(
@@ -46,11 +47,17 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
             "or says 'always do X', 'never do Y', or 'remember that...', IMMEDIATELY call memory_save:\n"
             "   - Cross-project / personal rule -> tier='profile', kind='rule', pinned=True\n"
             "   - Project-specific rule or decision -> tier='long', kind='rule' (or 'decision'), project='<repo-name>'\n"
-            "3. GOTCHA / BUG FIX SAVE: When you solve a non-obvious bug or uncover an environment quirk, call "
+            "3. CONFLICTING / REVOKED RULES: Whenever the user reverses, revokes, or changes an earlier rule or guardrail:\n"
+            "   - Pass `supersedes='<old-path-or-id>'` to memory_save / memory_record_friction, OR call "
+            "memory_forget(path, reason=...) to archive the obsolete note (pass purge=True only if explicitly asked "
+            "to delete permanently).\n"
+            "   - Always inspect `possible_conflicts` returned by memory_save / memory_record_friction and revoke any "
+            "genuinely superseded rule.\n"
+            "4. GOTCHA / BUG FIX SAVE: When you solve a non-obvious bug or uncover an environment quirk, call "
             "memory_save(tier='short', kind='gotcha', project='<repo-name>').\n"
-            "4. RECALL: Call memory_briefing(project) at session start (if not already injected) and "
+            "5. RECALL: Call memory_briefing(project) at session start (if not already injected) and "
             "memory_search(query, project) before assuming project context or debugging a recurring issue.\n"
-            "5. CONTINUITY & HANDOFF: After completing a meaningful feature/fix or pausing unfinished work, "
+            "6. CONTINUITY & HANDOFF: After completing a meaningful feature/fix or pausing unfinished work, "
             "call memory_handoff(project, action='write', summary=..., next_steps=..., from_agent=...) so any "
             "other agent can immediately resume with full context.\n"
             "Always persist durable rules in my-memory rather than agent-isolated local memory."
@@ -96,10 +103,11 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
         tags: list[str] | None = None,
         ttl_days: int = DEFAULT_TTL_DAYS,
         pinned: bool = False,
+        supersedes: str | None = None,
     ) -> str:
-        """Save a Markdown note and index it in FTS5. Call IMMEDIATELY when the user states 'always/never/remember' or corrects you (tier='profile', kind='rule', pinned=True for global rules; tier='long', kind='rule'|'decision' for project rules; tier='short', kind='gotcha' for bug fixes)."""
+        """Save a Markdown note and index it in FTS5. Pass `supersedes` (vault path or note id) to archive an obsolete conflicting rule atomically. Returns the note plus advisory `possible_conflicts`."""
         vault_dir = _vault()
-        note = create_note(
+        note, sup_res, conflicts = save_note_with_lifecycle(
             vault_dir,
             title=title,
             body=body,
@@ -109,9 +117,13 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
             tags=tags or [],
             ttl_days=ttl_days,
             pinned=pinned,
+            supersedes=supersedes,
         )
-        upsert_note(vault_dir, note)
-        return json.dumps(asdict(note), ensure_ascii=False, indent=2)
+        payload = asdict(note)
+        payload["possible_conflicts"] = [asdict(c) for c in conflicts]
+        if sup_res is not None:
+            payload["superseded_note"] = asdict(sup_res)
+        return json.dumps(payload, ensure_ascii=False, indent=2)
 
     @mcp.tool()
     def memory_read(path: str) -> str:
@@ -172,8 +184,9 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
         project: str | None = None,
         stack: list[str] | None = None,
         tags: list[str] | None = None,
+        supersedes: str | None = None,
     ) -> str:
-        f"""Record a structured user frustration in concise English to prevent recurrence. Valid categories: {', '.join(FRICTION_CATEGORIES)}. Automatically routes by category (autonomy/communication/tooling -> global profile; tech -> stack-scoped; others -> project), detects recurrence, and promotes cross-project frictions to global."""
+        f"""Record a structured user frustration in concise English to prevent recurrence. Valid categories: {', '.join(FRICTION_CATEGORIES)}. Automatically routes by category (autonomy/communication/tooling -> global profile; tech -> stack-scoped; others -> project), detects recurrence without reinforcing opposite-polarity rules, and returns advisory `possible_conflicts`."""
         res = record_friction(
             _vault(),
             title=title,
@@ -185,6 +198,22 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
             project=project,
             stack=stack,
             tags=tags,
+            supersedes=supersedes,
+        )
+        return json.dumps(asdict(res), ensure_ascii=False, indent=2)
+
+    @mcp.tool()
+    def memory_forget(
+        path: str,
+        reason: str = "",
+        purge: bool = False,
+    ) -> str:
+        """Revoke and archive an obsolete note or guardrail by vault-relative path or note id (removes it from briefing and default search). Pass purge=True only when explicitly asked to delete the Markdown file permanently."""
+        res = forget_note(
+            _vault(),
+            path,
+            reason=reason,
+            purge=purge,
         )
         return json.dumps(asdict(res), ensure_ascii=False, indent=2)
 

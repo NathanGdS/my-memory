@@ -30,6 +30,10 @@ _AGENT_MEMORY_RULE = (
     "**IMMEDIATELY** call `memory_save` in the same turn without waiting to be asked:\n"
     "  - Cross-project / personal preference -> `tier=\"profile\"`, `kind=\"rule\"`, `pinned=True`\n"
     "  - Project-specific rule or architectural decision -> `tier=\"long\"`, `kind=\"rule\"` (or `\"decision\"`), `project=\"<repo-name>\"`\n"
+    "- **Conflicting / Revoked Rules (`memory_forget` / `supersedes`):** Whenever the user changes their mind, "
+    "reverses a previous prohibition, or explicitly revokes a rule/guardrail, pass `supersedes=\"<old-path>\"` to "
+    "`memory_save` (or `memory_record_friction`) or call `memory_forget(path, reason=...)` to archive the obsolete note. "
+    "Always inspect `possible_conflicts` returned by `memory_save` / `memory_record_friction` and resolve real contradictions.\n"
     "- **Gotcha / Bug Fix Capture:** When you uncover a non-obvious root cause or environment quirk, save it via "
     "`memory_save(..., tier=\"short\", kind=\"gotcha\", project=\"<repo-name>\")`.\n"
     "- **Work Continuity & Handoff:** After completing a meaningful feature/fix or when pausing unfinished work, "
@@ -90,6 +94,8 @@ def render_profile_block(vault_dir: Path, *, existing_outside: str = "") -> str:
         for fpath in sorted(profile_files):
             rel_posix = fpath.relative_to(vault_resolved).as_posix()
             note = parse_markdown_note(fpath.read_text(encoding="utf-8"), rel_posix)
+            if note.tier == "archive" or note.status != "active":
+                continue
             if is_placeholder_profile_note(note):
                 continue
             if note.kind == "friction":

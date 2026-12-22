@@ -36,10 +36,11 @@ from my_memory.how_it_works import (
     write_how_it_works_html,
 )
 from my_memory.index import reindex_vault, search_notes, upsert_note
+from my_memory.lifecycle import forget_note, save_note_with_lifecycle
 from my_memory.models import parse_ttl_days
 from my_memory.profile_sync import apply_profile_to_file
 from my_memory.sync import sync_vault
-from my_memory.vault import create_note, init_vault, read_note
+from my_memory.vault import init_vault, read_note
 
 
 def _print_bootstrap_summary(res: BootstrapResult) -> None:
@@ -136,7 +137,7 @@ def _cmd_add(args: argparse.Namespace, vault_dir: Path) -> int:
             tags.extend(t.strip() for t in item.split(",") if t.strip())
 
     ttl_days = parse_ttl_days(args.ttl, default=DEFAULT_TTL_DAYS)
-    note = create_note(
+    note, sup_res, conflicts = save_note_with_lifecycle(
         vault_dir,
         title=args.title,
         body=body,
@@ -148,14 +149,41 @@ def _cmd_add(args: argparse.Namespace, vault_dir: Path) -> int:
         pinned=args.pinned,
         supersedes=args.supersedes,
     )
-    upsert_note(vault_dir, note)
 
     if args.json:
-        print(json.dumps(asdict(note), ensure_ascii=False, indent=2))
+        payload = asdict(note)
+        payload["possible_conflicts"] = [asdict(c) for c in conflicts]
+        if sup_res is not None:
+            payload["superseded_note"] = asdict(sup_res)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
     ttl_info = f"expires={note.expires_at}" if note.expires_at else "no expiration"
     print(f"Saved note: {note.path} ({note.tier}/{note.kind}, {ttl_info})")
+    if sup_res is not None:
+        print(f"Superseded: {sup_res.old_path} -> {sup_res.new_path}")
+    if conflicts:
+        print("Possible conflicts detected:")
+        for c in conflicts:
+            flag = " [OPPOSITE POLARITY]" if c.opposite_polarity else ""
+            print(f"  - {c.path} ({c.tier}/{c.kind}){flag}: {c.excerpt}")
+    return 0
+
+
+def _cmd_forget(args: argparse.Namespace, vault_dir: Path) -> int:
+    res = forget_note(
+        vault_dir,
+        args.target,
+        reason=args.reason,
+        purge=args.purge,
+    )
+    if args.json:
+        print(json.dumps(asdict(res), ensure_ascii=False, indent=2))
+        return 0
+    if res.purged:
+        print(f"Purged note permanently: {res.old_path}")
+    else:
+        print(f"Archived ({res.status}): {res.old_path} -> {res.new_path}")
     return 0
 
 
@@ -474,6 +502,7 @@ def _cmd_friction_add(args: argparse.Namespace, vault_dir: Path) -> int:
         project=args.project,
         stack=stack,
         tags=tags,
+        supersedes=args.supersedes,
     )
     if args.json:
         print(json.dumps(asdict(res), ensure_ascii=False, indent=2))
@@ -612,8 +641,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--tags", action="append", default=[], help="Comma-separated tags")
     p_add.add_argument("--ttl", default=f"{DEFAULT_TTL_DAYS}d", help="TTL for short-term notes (e.g. 7d, 14d)")
     p_add.add_argument("--pinned", action="store_true", help="Pin note (immune to TTL expiration)")
-    p_add.add_argument("--supersedes", default=None, help="ID of an older note superseded by this one")
+    p_add.add_argument(
+        "--supersedes",
+        default=None,
+        help="Vault-relative path or ID of an older note to archive as superseded",
+    )
     p_add.set_defaults(func=_cmd_add)
+
+    # forget
+    p_forget = sub.add_parser(
+        "forget",
+        parents=[common],
+        help="Revoke and archive an obsolete note or guardrail (or permanently delete with --purge)",
+    )
+    p_forget.add_argument("target", help="Vault-relative path or note ID to revoke/archive")
+    p_forget.add_argument("--reason", default="", help="Optional reason for revoking this note")
+    p_forget.add_argument(
+        "--purge",
+        action="store_true",
+        help="Permanently delete the Markdown file from disk instead of moving it to archive/",
+    )
+    p_forget.set_defaults(func=_cmd_forget)
 
     # search
     p_search = sub.add_parser("search", parents=[common], help="Search notes via SQLite FTS5 (BM25)")
@@ -751,6 +799,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_f_add.add_argument("--project", default=None, help="Active project name")
     p_f_add.add_argument("--stack", action="append", default=[], help="Comma-separated tech stack tokens")
     p_f_add.add_argument("--tags", action="append", default=[], help="Comma-separated extra tags")
+    p_f_add.add_argument(
+        "--supersedes",
+        default=None,
+        help="Vault-relative path or ID of an older rule/friction to archive as superseded",
+    )
     p_f_add.set_defaults(func=_cmd_friction_add)
 
     p_f_list = fric_sub.add_parser("list", parents=[common], help="List recorded frustrations sorted by recurrence")

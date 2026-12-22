@@ -85,7 +85,7 @@ def test_mcp_stdio_end_to_end_all_six_tools(tmp_path: Path) -> None:
             async with ClientSession(read_stream, write_stream) as session:
                 await session.initialize()
 
-                # 1. Verify all 7 tools are registered
+                # 1. Verify all 8 tools are registered
                 tools_resp = await session.list_tools()
                 tool_names = {t.name for t in tools_resp.tools}
                 assert tool_names == {
@@ -96,6 +96,7 @@ def test_mcp_stdio_end_to_end_all_six_tools(tmp_path: Path) -> None:
                     "memory_handoff",
                     "memory_consolidate",
                     "memory_record_friction",
+                    "memory_forget",
                 }
 
                 # 2. memory_save

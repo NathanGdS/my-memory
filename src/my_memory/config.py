@@ -18,6 +18,7 @@ SQLITE_BUSY_TIMEOUT_MS = 5000
 
 VALID_TIERS = ("profile", "tech", "short", "long", "archive")
 VALID_KINDS = ("note", "session", "decision", "gotcha", "rule", "profile", "friction")
+VALID_STATUSES = ("active", "superseded", "revoked")
 
 FRICTION_CATEGORIES = (
     "planning",

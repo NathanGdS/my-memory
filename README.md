@@ -203,8 +203,9 @@ Notes edited manually in Obsidian (even without YAML frontmatter) are parsed and
 | :--- | :--- |
 | `memory_briefing(project, max_chars=3500)` | Compact session-start context: `overview.md` + open `handoff.md` + priority `## Guardrails` + recent Git activity + global `profile/` + project note map. |
 | `memory_search(query, project, include_archive=False, limit=5)` | BM25 full-text search across notes (including `profile/` and `tech/`); automatically increments `hits` and extends `expires_at` (`+7d`). |
-| `memory_save(title, body, project, tier, kind, tags, ttl_days, pinned)` | Write a new `.md` note (`short`, `long`, `tech`, or `profile`) and index it immediately. |
-| `memory_record_friction(title, category, what_happened, root_cause, prevention, scope, project, stack, tags)` | Record a structured frustration in concise English; routes by category, reinforces recurrences, and promotes cross-project frictions to global `profile/`. |
+| `memory_save(title, body, project, tier, kind, tags, ttl_days, pinned, supersedes)` | Write a new `.md` note (`short`, `long`, `tech`, or `profile`) and index it immediately. Pass `supersedes` to archive an obsolete conflicting rule atomically; returns advisory `possible_conflicts`. |
+| `memory_record_friction(title, category, what_happened, root_cause, prevention, scope, project, stack, tags, supersedes)` | Record a structured frustration in concise English; routes by category, reinforces same-polarity recurrences without reinforcing opposite-polarity rules, promotes cross-project frictions, and returns `possible_conflicts`. |
+| `memory_forget(path, reason, purge=False)` | Revoke and archive an obsolete note or guardrail by path or note ID (hiding it from briefing and default search). Pass `purge=True` to permanently delete the `.md` file from disk. |
 | `memory_read(path)` | Read a full note by vault-relative path and reinforce its retention (`hits += 1`, `+7d`). |
 | `memory_handoff(project, action, summary, next_steps, from_agent)` | `read`, `write`, or `claim` a project's `handoff.md` when switching agents. |
 | `memory_consolidate(project, dry_run=False)` | Promote hot notes to `long/` or `profile/`, archive expired notes, refresh `index.md`, and `git commit`. |
@@ -223,7 +224,7 @@ my-memory init [--setup-agents] [--agents claude,codex,antigravity|all] [--boots
 # Run (or preview) cold-start bootstrap at any time
 my-memory bootstrap [--days 14] [--dry-run] [--overwrite]
 
-# Add a note (use --body - to pipe Markdown from stdin)
+# Add a note (pass --supersedes <old-path-or-id> to archive a replaced rule; --body - reads stdin)
 my-memory add "FastAPI CORS Gotcha" \
   --project my-app \
   --tier short \
@@ -231,6 +232,9 @@ my-memory add "FastAPI CORS Gotcha" \
   --tags fastapi,cors \
   --ttl 7d \
   --body "Explicitly list origins when allow_credentials=True."
+
+# Revoke and archive an obsolete rule or guardrail (add --purge to delete permanently)
+my-memory forget profile/frictions/old-guardrail.md --reason "User authorized this action" [--purge]
 
 # Full-text BM25 search (reinforces matched notes unless --no-reinforce is passed)
 my-memory search "allow_credentials" --project my-app

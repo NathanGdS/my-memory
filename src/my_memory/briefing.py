@@ -12,7 +12,7 @@ from my_memory.vault import is_placeholder_profile_note, list_note_files
 
 DEFAULT_BRIEFING_MAX_CHARS = 3500
 _GUARDRAILS_MAX_ITEMS = 12
-_GUARDRAILS_MAX_CHARS = 900
+_GUARDRAILS_MAX_CHARS = 1200
 
 
 def _strip_heading(body: str) -> str:
@@ -60,7 +60,7 @@ def build_briefing(
     for fpath in list_note_files(vault_resolved):
         rel_posix = fpath.relative_to(vault_resolved).as_posix()
         note = parse_markdown_note(fpath.read_text(encoding="utf-8"), rel_posix)
-        if note.tier == "archive":
+        if note.tier == "archive" or note.status != "active":
             continue
         if note.tier == "profile":
             if note.kind == "friction":
@@ -141,7 +141,7 @@ def build_briefing(
             prev_text = (gn.prevention or _strip_heading(gn.body).splitlines()[0] if _strip_heading(gn.body) else gn.title).strip()
             if len(prev_text) > 160:
                 prev_text = prev_text[:157].rstrip() + "..."
-            line = f"- [{label}]{rec_badge} {prev_text}"
+            line = f"- [{label}]{rec_badge} {prev_text} (`{gn.path}`)"
             if shown > 0 and used_chars + len(line) + 1 > _GUARDRAILS_MAX_CHARS:
                 break
             g_lines.append(line)
