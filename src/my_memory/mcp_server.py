@@ -6,6 +6,8 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
+from mcp.types import ToolAnnotations
+
 try:
     from mcp.server.mcpserver import MCPServer as _MCPServer
 except ModuleNotFoundError:  # pragma: no cover - compatibility with mcp 1.x
@@ -67,7 +69,14 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
     def _vault() -> Path:
         return _ensure_vault(resolve_vault_dir(vault_override))
 
-    @mcp.tool()
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        )
+    )
     def memory_briefing(
         project: str | None = None,
         max_chars: int = DEFAULT_BRIEFING_MAX_CHARS,
@@ -75,7 +84,15 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
         """Return a lightweight (~2.5k chars) session-start briefing: global profile/ + open handoff + project index."""
         return build_briefing(_vault(), project=project, max_chars=max_chars)
 
-    @mcp.tool()
+    # Reinforces matched notes' hits and expires_at in Markdown + SQLite
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        )
+    )
     def memory_search(
         query: str,
         project: str | None = None,
@@ -93,7 +110,14 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
         )
         return json.dumps([asdict(h) for h in hits], ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        )
+    )
     def memory_save(
         title: str,
         body: str,
@@ -125,7 +149,15 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
             payload["superseded_note"] = asdict(sup_res)
         return json.dumps(payload, ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    # Reinforces read note's hits and expires_at in Markdown + SQLite
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        )
+    )
     def memory_read(path: str) -> str:
         """Read a full note by its vault-relative path and reinforce its hit count and TTL."""
         vault_dir = _vault()
@@ -133,7 +165,14 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
         upsert_note(vault_dir, note)
         return json.dumps(asdict(note), ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        )
+    )
     def memory_handoff(
         project: str,
         action: str = "read",
@@ -164,7 +203,14 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
             raise ValueError(f"Invalid action for memory_handoff: '{action}'. Expected read, write, or claim.")
         return json.dumps(asdict(res), ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        )
+    )
     def memory_consolidate(
         project: str | None = None,
         dry_run: bool = False,
@@ -173,7 +219,14 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
         res = consolidate_vault(_vault(), project=project, dry_run=dry_run)
         return json.dumps(asdict(res), ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
+        )
+    )
     def memory_record_friction(
         title: str,
         category: str,
@@ -202,7 +255,14 @@ def build_mcp_server(vault_override: str | Path | None = None) -> _MCPServer:
         )
         return json.dumps(asdict(res), ensure_ascii=False, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
+        )
+    )
     def memory_forget(
         path: str,
         reason: str = "",
