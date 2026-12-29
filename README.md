@@ -1,5 +1,7 @@
 # my-memory
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/nathangds-my-memory-jsqshq?v=cac334337f73c194bba86cc068fb33fd)](https://m8ven.ai/mcp/nathangds-my-memory-jsqshq?s=readme)
+
 Lightweight, portable, zero-LLM local memory for AI coding agents — backed by **Markdown + Git** as the single source of truth and **SQLite FTS5 (WAL)** as a disposable, rebuildable search index.
 
 Built to share persistent memory seamlessly across **Claude Code**, **Codex**, and **Antigravity** over a single `stdio` MCP server, with zero background daemons and zero API keys required.
