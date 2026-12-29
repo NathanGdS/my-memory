@@ -7,6 +7,8 @@ name = "my-memory"
 version = "0.8.0"
 description = "Lightweight, zero-LLM local memory for AI coding agents backed by Markdown, Git, and SQLite FTS5"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 keywords = ["mcp", "ai-memory", "markdown", "sqlite", "fts5", "claude-code", "codex", "agents"]
 dependencies = [
