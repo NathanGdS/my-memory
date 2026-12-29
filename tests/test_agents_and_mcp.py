@@ -193,3 +193,88 @@ def test_mcp_stdio_end_to_end_all_six_tools(tmp_path: Path) -> None:
                 assert fric_data["path"].startswith("tech/mcp/")
 
     asyncio.run(_run())
+
+
+def test_mcp_tool_annotations_explicit_booleans(tmp_path: Path) -> None:
+    """Every MCP tool must expose explicit boolean hints matching its actual handler behaviour."""
+    vault = tmp_path / "mcp-annotations-vault"
+
+    expected_annotations = {
+        "memory_briefing": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "memory_search": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+        "memory_save": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+        "memory_read": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+        "memory_handoff": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+        "memory_consolidate": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+        "memory_record_friction": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+        "memory_forget": {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
+    }
+
+    async def _run() -> None:
+        env = dict(os.environ)
+        env["MY_MEMORY_DIR"] = str(vault)
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "my_memory.cli", "mcp"],
+            env=env,
+        )
+        async with stdio_client(params) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                tools_resp = await session.list_tools()
+
+                actual = {}
+                for tool in tools_resp.tools:
+                    assert tool.annotations is not None, f"{tool.name} is missing annotations"
+                    dumped = tool.annotations.model_dump(by_alias=True)
+                    hints = {
+                        key: dumped.get(key)
+                        for key in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+                    }
+                    for key, val in hints.items():
+                        assert isinstance(val, bool), f"{tool.name}.{key} must be an explicit bool, got {val!r}"
+                    actual[tool.name] = hints
+
+                assert actual == expected_annotations
+
+    asyncio.run(_run())
